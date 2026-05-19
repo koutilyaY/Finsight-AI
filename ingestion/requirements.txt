@@ -1,0 +1,30 @@
+# FinSight AI — Ingestion Layer Dependencies
+# Pinned for reproducibility. Update deliberately, not automatically.
+
+# Kafka
+confluent-kafka==2.4.0
+fastavro==1.9.4
+
+# HTTP
+requests==2.32.3
+urllib3==2.2.1
+
+# Observability
+prometheus-client==0.20.0
+python-json-logger==2.0.7
+
+# Schema validation
+pydantic==2.7.1      # For config validation, not Avro (handled by confluent-kafka)
+
+# Whisper (audio transcription) — install separately on GPU nodes
+# openai-whisper==20231117
+# faster-whisper==1.0.2    # 4x faster, recommended for production
+
+# RSS feed parsing (for text transcript fallback)
+feedparser==6.0.11
+beautifulsoup4==4.12.3
+
+# Dev / testing only
+pytest==8.2.0
+pytest-mock==3.14.0
+testcontainers==4.5.1   # Spin up real Kafka for integration tests

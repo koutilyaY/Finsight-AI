@@ -1,0 +1,25 @@
+{
+  "type": "record",
+  "name": "SecFiling",
+  "namespace": "com.finsight.ingestion.v1",
+  "doc": "SEC EDGAR filing metadata. Full document text fetched async downstream.",
+  "fields": [
+    { "name": "event_id",         "type": "string",
+      "doc": "Accession number normalised — natural dedup key." },
+    { "name": "cik",              "type": "string",
+      "doc": "SEC Central Index Key for the filer." },
+    { "name": "company_name",     "type": "string" },
+    { "name": "ticker",           "type": ["null", "string"], "default": null,
+      "doc": "Primary ticker if mappable from CIK. Null = not in watch list." },
+    { "name": "form_type",        "type": "string",
+      "doc": "Filing form: 10-K, 10-Q, 8-K, S-1, etc." },
+    { "name": "filing_date",      "type": "string",
+      "doc": "ISO 8601 date string, e.g. 2024-01-15." },
+    { "name": "accession_number", "type": "string",
+      "doc": "SEC accession number, e.g. 0001193125-24-000001." },
+    { "name": "document_url",     "type": "string",
+      "doc": "Direct URL to the primary filing document on EDGAR." },
+    { "name": "filing_size_bytes","type": ["null", "long"], "default": null },
+    { "name": "ingested_at",      "type": { "type": "long", "logicalType": "timestamp-millis" } }
+  ]
+}

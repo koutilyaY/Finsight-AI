@@ -1,0 +1,444 @@
+name: FinSight AI — CI/CD Pipeline
+
+# Triggers:
+#   Push to main        → test + build + deploy to staging
+#   PR to main          → test + lint + security scan
+#   Push tag v*.*.*     → test + build + deploy to production
+#   Manual dispatch     → deploy any environment on-demand
+
+on:
+  push:
+    branches: [main, develop]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Deploy to environment"
+        required: true
+        type: choice
+        options: [dev, staging, prod]
+      skip_tests:
+        description: "Skip tests (emergency deploy only)"
+        type: boolean
+        default: false
+
+env:
+  AWS_REGION:        us-east-1
+  ECR_REGISTRY:      ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  PYTHON_VERSION:    "3.11"
+  TERRAFORM_VERSION: "1.8.5"
+
+# Cancel in-progress runs on same branch (prevents deploy pile-up on rapid pushes)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # JOB 1: Lint + Security Scan (fast feedback, < 3 min)
+  # ────────────────────────────────────────────────────────────────────────────
+  lint-and-scan:
+    name: Lint & Security Scan
+    runs-on: ubuntu-latest
+    if: ${{ !inputs.skip_tests }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ hashFiles('**/requirements.txt') }}
+
+      - name: Install linting tools
+        run: pip install ruff mypy bandit safety
+
+      - name: Ruff lint (fast Python linter — replaces flake8 + isort)
+        run: ruff check ingestion/ processing/ feature_store/ ai_core/ serving/
+
+      - name: Bandit security scan (SAST)
+        # Bandit scans for common Python security issues:
+        # B105=hardcoded passwords, B106=hardcoded passwords in functions,
+        # B107=hardcoded passwords in argument defaults, B201=flask debug,
+        # B301=pickle usage, B608=SQL injection patterns
+        run: |
+          bandit -r ingestion/ processing/ feature_store/ ai_core/ serving/ \
+            --severity-level medium \
+            --confidence-level medium \
+            --exclude "**/tests/**" \
+            -f json -o bandit-report.json || true
+          # Fail on high-severity findings only (medium = warning in PR comment)
+          bandit -r ingestion/ processing/ feature_store/ ai_core/ serving/ \
+            --severity-level high --confidence-level high \
+            --exclude "**/tests/**"
+
+      - name: Safety check (known CVEs in dependencies)
+        run: |
+          safety check \
+            -r ingestion/requirements.txt \
+            -r processing/requirements.txt \
+            -r feature_store/requirements.txt \
+            -r ai_core/requirements.txt \
+            -r serving/requirements.txt \
+            --output json > safety-report.json || true
+
+      - name: Upload security reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-reports
+          path: |
+            bandit-report.json
+            safety-report.json
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # JOB 2: Unit Tests (parallel by layer, < 5 min total)
+  # ────────────────────────────────────────────────────────────────────────────
+  unit-tests:
+    name: Unit Tests — ${{ matrix.layer }}
+    runs-on: ubuntu-latest
+    if: ${{ !inputs.skip_tests }}
+    strategy:
+      fail-fast: false    # Let all layers run even if one fails
+      matrix:
+        layer:
+          - ingestion
+          - processing
+          - feature_store
+          - ai_core
+          - serving
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ matrix.layer }}-${{ hashFiles(format('{0}/requirements.txt', matrix.layer)) }}
+
+      - name: Install dependencies
+        run: |
+          pip install pytest pytest-cov pytest-mock fakeredis httpx
+          pip install -r ${{ matrix.layer }}/requirements.txt
+
+      - name: Run unit tests
+        env:
+          # Mock all external services — no real Kafka/Redis/MLflow needed in CI
+          KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+          SCHEMA_REGISTRY_URL:     http://localhost:8081
+          REDIS_URL:               redis://localhost:6379
+          MLFLOW_TRACKING_URI:     http://localhost:5000
+          FEATURE_API_URL:         http://localhost:8003
+          LLM_PROVIDER:            mock
+          S3_ENDPOINT:             http://localhost:9000
+          BRONZE_PATH:             /tmp/finsight_test/bronze
+          SILVER_PATH:             /tmp/finsight_test/silver
+          GOLD_PATH:               /tmp/finsight_test/gold
+        run: |
+          pytest ${{ matrix.layer }}/tests/ \
+            -v \
+            --tb=short \
+            --cov=${{ matrix.layer }} \
+            --cov-report=xml:coverage-${{ matrix.layer }}.xml \
+            --cov-report=term-missing \
+            --junitxml=test-results-${{ matrix.layer }}.xml
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-${{ matrix.layer }}
+          path: |
+            test-results-${{ matrix.layer }}.xml
+            coverage-${{ matrix.layer }}.xml
+
+      - name: Publish test report
+        uses: dorny/test-reporter@v1
+        if: always()
+        with:
+          name: Tests — ${{ matrix.layer }}
+          path: test-results-${{ matrix.layer }}.xml
+          reporter: java-junit
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # JOB 3: Build & Push Docker Images (parallel, < 8 min)
+  # ────────────────────────────────────────────────────────────────────────────
+  build-images:
+    name: Build & Push — ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    needs: [lint-and-scan, unit-tests]
+    if: |
+      github.event_name != 'pull_request' &&
+      (needs.lint-and-scan.result == 'success' || inputs.skip_tests)
+    strategy:
+      matrix:
+        include:
+          - service: api
+            dockerfile: mlops/docker/api/Dockerfile
+            context: .
+          - service: ingestion
+            dockerfile: mlops/docker/ingestion/Dockerfile
+            context: .
+          - service: feature-store
+            dockerfile: mlops/docker/feature_store/Dockerfile
+            context: .
+
+    permissions:
+      id-token: write    # For OIDC auth to AWS
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC — no static keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.ECR_REGISTRY }}/finsight/${{ matrix.service }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-,format=short
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to:   type=gha,scope=${{ matrix.service }},mode=max
+          build-args: |
+            BUILD_DATE=${{ github.event.repository.updated_at }}
+            VCS_REF=${{ github.sha }}
+            VERSION=${{ steps.meta.outputs.version }}
+
+      - name: Scan image for CVEs (Trivy)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.ECR_REGISTRY }}/finsight/${{ matrix.service }}:sha-${{ github.sha }}
+          format: sarif
+          output: trivy-${{ matrix.service }}.sarif
+          severity: CRITICAL,HIGH
+          exit-code: "1"   # Fail build on CRITICAL CVEs
+
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-${{ matrix.service }}.sarif
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # JOB 4: Terraform Plan (PR only — shows what will change)
+  # ────────────────────────────────────────────────────────────────────────────
+  terraform-plan:
+    name: Terraform Plan
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "${{ env.TERRAFORM_VERSION }}" }
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        working-directory: mlops/terraform/environments/staging
+        run: terraform init
+
+      - name: Terraform Validate
+        working-directory: mlops/terraform/environments/staging
+        run: terraform validate
+
+      - name: Terraform Plan
+        id: plan
+        working-directory: mlops/terraform/environments/staging
+        run: |
+          terraform plan -no-color -out=tfplan 2>&1 | tee plan-output.txt
+          echo "plan_exit_code=$?" >> $GITHUB_OUTPUT
+
+      - name: Comment plan on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync('mlops/terraform/environments/staging/plan-output.txt', 'utf8');
+            const maxLen = 60000;
+            const truncated = plan.length > maxLen ? plan.slice(0, maxLen) + '\n...[truncated]' : plan;
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `## Terraform Plan\n\`\`\`\n${truncated}\n\`\`\``
+            });
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # JOB 5: Deploy to Staging (on main branch push)
+  # ────────────────────────────────────────────────────────────────────────────
+  deploy-staging:
+    name: Deploy → Staging
+    runs-on: ubuntu-latest
+    needs: build-images
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: staging
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name finsight-staging-eks --region ${{ env.AWS_REGION }}
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with: { version: "3.15.0" }
+
+      - name: Helm upgrade — staging
+        run: |
+          helm upgrade --install finsight-staging mlops/helm/finsight \
+            --namespace finsight \
+            --create-namespace \
+            --set global.environment=staging \
+            --set global.imageTag=sha-$(git rev-parse --short HEAD) \
+            --set global.ecrRegistry=${{ env.ECR_REGISTRY }} \
+            --values mlops/helm/finsight/values-staging.yaml \
+            --wait \
+            --timeout 10m \
+            --atomic    # Auto-rollback on failure
+
+      - name: Run smoke tests against staging
+        run: |
+          STAGING_URL=$(kubectl get svc finsight-api-svc -n finsight -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          python mlops/scripts/smoke_test.py --base-url "http://${STAGING_URL}"
+
+      - name: Notify Slack on success
+        uses: slackapi/slack-github-action@v1
+        if: success()
+        with:
+          channel-id: ${{ secrets.SLACK_DEPLOY_CHANNEL }}
+          slack-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            {
+              "text": "✅ FinSight staging deploy succeeded — sha: `${{ github.sha }}`",
+              "attachments": [{
+                "color": "good",
+                "text": "Branch: `${{ github.ref_name }}` | Author: ${{ github.actor }}"
+              }]
+            }
+
+  # ────────────────────────────────────────────────────────────────────────────
+  # JOB 6: Deploy to Production (tag push only — manual approval gate)
+  # ────────────────────────────────────────────────────────────────────────────
+  deploy-production:
+    name: Deploy → Production
+    runs-on: ubuntu-latest
+    needs: deploy-staging
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: production    # GitHub environment protection rules enforce approval
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name finsight-prod-eks --region ${{ env.AWS_REGION }}
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with: { version: "3.15.0" }
+
+      - name: Helm upgrade — production (blue-green via Argo Rollouts)
+        run: |
+          helm upgrade --install finsight-prod mlops/helm/finsight \
+            --namespace finsight \
+            --create-namespace \
+            --set global.environment=prod \
+            --set global.imageTag=${{ github.ref_name }} \
+            --set global.ecrRegistry=${{ env.ECR_REGISTRY }} \
+            --values mlops/helm/finsight/values-prod.yaml \
+            --wait \
+            --timeout 15m \
+            --atomic
+
+      - name: Run production smoke tests
+        run: python mlops/scripts/smoke_test.py --base-url "https://api.finsight.ai"
+
+      - name: Terraform apply — production infra changes
+        working-directory: mlops/terraform/environments/prod
+        run: |
+          terraform init
+          terraform apply -auto-approve -var-file="prod.tfvars"
+
+      - name: Tag ECR images as production
+        run: |
+          for svc in api ingestion feature-store; do
+            MANIFEST=$(aws ecr batch-get-image \
+              --repository-name finsight/${svc} \
+              --image-ids imageTag=${{ github.ref_name }} \
+              --query 'images[].imageManifest' --output text)
+            aws ecr put-image \
+              --repository-name finsight/${svc} \
+              --image-tag production \
+              --image-manifest "$MANIFEST"
+          done
+
+      - name: Notify Slack on production deploy
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: ${{ secrets.SLACK_DEPLOY_CHANNEL }}
+          slack-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            {
+              "text": "🚀 FinSight PRODUCTION deploy — version `${{ github.ref_name }}`",
+              "attachments": [{
+                "color": "good",
+                "text": "Deployed by: ${{ github.actor }} | Commit: `${{ github.sha }}`"
+              }]
+            }

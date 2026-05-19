@@ -1,0 +1,10 @@
+# helm/finsight/Chart.yaml
+apiVersion: v2
+name: finsight
+description: FinSight AI — Multi-Agent Financial Intelligence Platform
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+maintainers:
+  - name: Koutilya Yenumula
+    email: kouti@finsight.ai

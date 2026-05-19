@@ -1,0 +1,228 @@
+# prometheus/alerts.yml
+#
+# FinSight AI — Alerting Rules
+#
+# Severity levels:
+#   critical → immediate page (PagerDuty / Slack #incidents)
+#   warning  → Slack #alerts (investigate within 1 hour)
+#   info     → logged, no notification
+#
+# Alert design principles:
+#   1. Alert on symptoms, not causes (alert on high latency, not "Kafka lag")
+#   2. Every alert has a runbook link in the annotation
+#   3. "for: Xm" prevents flapping on transient spikes
+#   4. Labels allow routing to team-specific channels
+
+groups:
+
+  # ── API Serving Alerts ─────────────────────────────────────────────────────
+  - name: finsight_serving
+    interval: 30s
+    rules:
+
+      - alert: APIHighErrorRate
+        expr: |
+          rate(finsight_api_requests_total{status_code=~"5.."}[5m])
+          / rate(finsight_api_requests_total[5m]) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "API error rate > 5% for 2 minutes"
+          description: "{{ $value | humanizePercentage }} of requests returning 5xx. Check API logs."
+          runbook: "https://wiki.finsight.ai/runbooks/api-error-rate"
+
+      - alert: APIHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            rate(finsight_api_request_duration_seconds_bucket[5m])
+          ) > 5.0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "API P95 latency > 5s on {{ $labels.endpoint }}"
+          description: "P95 is {{ $value | humanizeDuration }}. LangGraph workflow may be slow."
+
+      - alert: APIDown
+        expr: up{job="finsight_api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "FinSight API is unreachable"
+          description: "Prometheus cannot scrape /metrics. Pod may have crashed."
+
+      - alert: RateLimitSpike
+        expr: |
+          rate(finsight_api_requests_total{status_code="429"}[5m]) > 10
+        for: 3m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "High rate of 429 responses — possible abuse or misconfigured client"
+
+  # ── ML Model Alerts ────────────────────────────────────────────────────────
+  - name: finsight_ml
+    interval: 30s
+    rules:
+
+      - alert: AnomalyModelDrift
+        expr: |
+          histogram_quantile(0.50,
+            rate(finsight_prediction_score_distribution_bucket[1h])
+          ) > 0.8
+        for: 15m
+        labels:
+          severity: warning
+          team: ml
+        annotations:
+          summary: "Anomaly model median score > 0.8 — possible model drift"
+          description: "Median ensemble score has shifted up. Model may be over-triggering on new data patterns. Consider retraining."
+          runbook: "https://wiki.finsight.ai/runbooks/model-drift"
+
+      - alert: AnomalyInferenceSlowdown
+        expr: |
+          histogram_quantile(0.99,
+            rate(finsight_ml_inference_latency_ms_bucket{model="ensemble"}[5m])
+          ) > 500
+        for: 5m
+        labels:
+          severity: warning
+          team: ml
+        annotations:
+          summary: "Anomaly inference P99 > 500ms — model loading may be failing"
+          description: "P99 latency {{ $value }}ms. Expected < 100ms. Redis cache may be cold or MLflow model loading is failing."
+
+      - alert: HighHallucinationRate
+        expr: |
+          rate(finsight_hallucination_events_total[30m]) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+          team: ml
+        annotations:
+          summary: "LLM answer faithfulness below 0.5 on {{ $labels.agent }}"
+          description: "{{ $value | humanize }} hallucination events/s. RAG retrieval quality may be degraded."
+
+      - alert: LLMCostSpike
+        expr: |
+          rate(finsight_llm_cost_usd_total[1h]) * 3600 > 5
+        for: 10m
+        labels:
+          severity: warning
+          team: ml
+        annotations:
+          summary: "LLM API cost > $5/hour on {{ $labels.agent }}"
+          description: "Hourly cost rate: ${{ $value | humanize }}. Check prompt lengths and cache hit rates."
+
+  # ── Feature Store & Redis Alerts ───────────────────────────────────────────
+  - name: finsight_feature_store
+    interval: 30s
+    rules:
+
+      - alert: RedisMemoryHigh
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.85
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Redis memory > 85% of maxmemory limit"
+          description: "Redis at {{ $value | humanizePercentage }} capacity. LRU eviction will start accelerating."
+
+      - alert: RedisHighEvictionRate
+        expr: rate(redis_evicted_keys_total[5m]) > 100
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Redis evicting > 100 keys/min — feature cache instability"
+          description: "Eviction rate: {{ $value | humanize }}/s. Increase maxmemory or reduce TTLs."
+
+      - alert: FeatureCacheHitRateLow
+        expr: finsight_redis_cache_hit_rate < 0.7
+        for: 10m
+        labels:
+          severity: warning
+          team: ml
+        annotations:
+          summary: "Feature cache hit rate < 70% — materialisation may have failed"
+          description: "Cache hit rate: {{ $value | humanizePercentage }}. Run materialise_features.py."
+
+      - alert: VectorStoreEmpty
+        expr: finsight_vector_collection_size{collection="finsight_news"} < 100
+        for: 5m
+        labels:
+          severity: critical
+          team: ml
+        annotations:
+          summary: "News vector collection has < 100 documents"
+          description: "RAG retrieval will fail. Run the embedding pipeline."
+
+  # ── Data Pipeline Alerts (ingestion + processing) ─────────────────────────
+  - name: finsight_pipeline
+    interval: 60s
+    rules:
+
+      - alert: KafkaDLQSpike
+        expr: rate(finsight_dlq_messages_total[5m]) > 5
+        for: 2m
+        labels:
+          severity: warning
+          team: data-eng
+        annotations:
+          summary: "DLQ receiving > 5 msg/s on {{ $labels.source_topic }}"
+          description: "Dead letter queue spike. Check producer logs for serialisation errors."
+
+      - alert: KafkaConsumerLagHigh
+        expr: kafka_consumergroup_lag_sum > 100000
+        for: 10m
+        labels:
+          severity: warning
+          team: data-eng
+        annotations:
+          summary: "Consumer group {{ $labels.consumergroup }} lag > 100K"
+          description: "Silver processing is falling behind ingestion rate."
+
+      - alert: ProducerZeroThroughput
+        expr: |
+          rate(finsight_messages_produced_total{status="success"}[15m]) == 0
+        for: 15m
+        labels:
+          severity: critical
+          team: data-eng
+        annotations:
+          summary: "Zero messages produced on {{ $labels.topic }} for 15 minutes"
+          description: "Producer pod may have crashed. Check ingestion layer."
+
+  # ── Infrastructure Alerts ─────────────────────────────────────────────────
+  - name: finsight_infra
+    interval: 60s
+    rules:
+
+      - alert: HostHighCPU
+        expr: 100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Host CPU > 85% for 10 minutes"
+          description: "{{ $labels.instance }} CPU at {{ $value | humanize }}%"
+
+      - alert: HostDiskSpaceLow
+        expr: |
+          (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) < 0.15
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Disk space < 15% on {{ $labels.instance }}"
+          description: "Available: {{ $value | humanizePercentage }}. Delta Lake and model artifacts need space."

@@ -1,0 +1,47 @@
+# FinSight AI — Feature & Vector Store Layer Dependencies
+
+# ── Feast (feature store) ──────────────────────────────────────────────
+feast==0.39.0
+feast[spark]           # Spark offline store support
+feast[redis]           # Redis online store support
+feast[postgres]        # PostgreSQL registry
+
+# ── Redis ─────────────────────────────────────────────────────────────
+redis==5.0.4           # redis-py with connection pooling
+fakeredis==2.23.2      # In-process Redis for unit tests
+
+# ── Vector stores ──────────────────────────────────────────────────────
+chromadb==0.5.0        # Local vector DB (dev)
+pinecone-client==4.1.0 # Managed vector DB (prod)
+
+# ── Embeddings ─────────────────────────────────────────────────────────
+sentence-transformers==2.7.0   # all-mpnet-base-v2 (local, free)
+openai==1.30.1                  # text-embedding-3-small (prod)
+# voyageai==0.2.3               # Optional: voyage-finance-2 (best for finance)
+
+# ── Re-ranking ─────────────────────────────────────────────────────────
+# sentence-transformers already covers cross-encoder
+
+# ── RAG evaluation ─────────────────────────────────────────────────────
+ragas==0.1.13          # Full RAGAS eval suite (faithfulness, answer_relevance, etc.)
+
+# ── Serving API ────────────────────────────────────────────────────────
+fastapi==0.111.0
+uvicorn[standard]==0.30.1
+pydantic==2.7.1
+prometheus-fastapi-instrumentator==6.1.0
+
+# ── Data processing ────────────────────────────────────────────────────
+pandas==2.2.2
+numpy==1.26.4
+pyarrow==16.1.0        # Pandas ↔ Arrow conversion for Feast
+
+# ── Observability ──────────────────────────────────────────────────────
+prometheus-client==0.20.0
+python-json-logger==2.0.7
+
+# ── Testing ────────────────────────────────────────────────────────────
+pytest==8.2.0
+pytest-asyncio==0.23.7
+pytest-mock==3.14.0
+httpx==0.27.0          # Async test client for FastAPI

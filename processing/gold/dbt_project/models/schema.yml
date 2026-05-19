@@ -1,0 +1,109 @@
+# gold/dbt_project/models/schema.yml
+# Source definitions + column-level data quality tests.
+# These tests run on every `dbt test` invocation and integrate with Airflow.
+
+version: 2
+
+# ── Sources (Silver Delta tables) ────────────────────────────────────────────
+sources:
+  - name: silver
+    description: "Silver-layer Delta tables — cleaned, deduplicated, typed data."
+    database: spark_catalog      # Delta Lake catalog
+    schema: silver
+
+    freshness:
+      warn_after:  {count: 30,  period: minute}
+      error_after: {count: 120, period: minute}
+
+    tables:
+      - name: news
+        description: "Deduplicated news events with FinBERT sentiment scores."
+        loaded_at_field: silver_processed_at
+        columns:
+          - name: event_id
+            description: "URL MD5 fingerprint — natural dedup key."
+            tests: [not_null, unique]
+          - name: sentiment_label
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ["positive", "negative", "neutral"]
+          - name: sentiment_score
+            tests:
+              - not_null
+              - dbt_utils.accepted_range:
+                  min_value: 0.0
+                  max_value: 1.0
+
+      - name: market_ticks
+        description: "Cleaned individual market ticks with Z-score anomaly flags."
+        loaded_at_field: silver_processed_at
+        columns:
+          - name: event_id
+            tests: [not_null, unique]
+          - name: symbol
+            tests: [not_null]
+          - name: price
+            tests:
+              - not_null
+              - dbt_utils.accepted_range:
+                  min_value: 0.01
+          - name: is_price_anomaly
+            tests: [not_null]
+
+      - name: market_candles_1min
+        description: "1-minute OHLCV candles aggregated from ticks."
+        loaded_at_field: silver_processed_at
+        columns:
+          - name: symbol
+            tests: [not_null]
+          - name: candle_ts
+            tests: [not_null]
+          - name: volume
+            tests:
+              - dbt_utils.accepted_range:
+                  min_value: 0
+
+
+# ── Gold model tests ─────────────────────────────────────────────────────────
+models:
+  - name: gold_symbol_sentiment
+    description: >
+      Per-symbol daily sentiment aggregation joined with market OHLCV.
+      Primary ML feature table — consumed by AI agents and XGBoost feature store.
+    columns:
+      - name: surrogate_key
+        description: "Surrogate key: MD5(symbol || event_date)"
+        tests: [not_null, unique]
+      - name: symbol
+        tests: [not_null]
+      - name: event_date
+        tests: [not_null]
+      - name: sentiment_index
+        description: "Composite sentiment: (pos_score - neg_score) / total, range [-1, 1]"
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: -1.0
+              max_value:  1.0
+      - name: total_articles
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 1
+
+  - name: gold_anomaly_signals
+    description: >
+      Per-symbol per-minute anomaly signal table.
+      Combines Z-score flags, volume spikes, and sentiment divergence.
+      Direct input to XGBoost + Isolation Forest ML training.
+    columns:
+      - name: surrogate_key
+        tests: [not_null, unique]
+      - name: symbol
+        tests: [not_null]
+      - name: candle_ts
+        tests: [not_null]
+      - name: is_anomaly_candidate
+        tests: [not_null]
+      - name: max_z_score
+        tests: [not_null]

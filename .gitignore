@@ -1,0 +1,97 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+venv/
+env/
+ENV/
+.venv
+env.bak/
+venv.bak/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Spark
+derby.log
+metastore_db/
+spark-warehouse/
+
+# Delta Lake
+_delta_log/
+.checkpoint
+*.delta
+
+# dbt
+target/
+dbt_packages/
+logs/
+dbt_docs.yml
+
+# Data / artifacts (DO NOT COMMIT LARGE FILES)
+data/
+*.csv
+*.parquet
+*.delta
+*.pkl
+*.pickle
+*.npy
+*.h5
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+.env.prod
+
+# Kafka / broker data
+kafka-logs/
+zookeeper-data/
+
+# MLflow
+mlruns/
+.mlflow
+
+# OS
+Thumbs.db
+*.log
+
+# Large files
+*.tar.gz
+*.zip
+*.jar
+*.whl

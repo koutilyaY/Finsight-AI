@@ -1,0 +1,30 @@
+{
+  "type": "record",
+  "name": "MarketTick",
+  "namespace": "com.finsight.ingestion.v1",
+  "doc": "Real-time market tick from Alpha Vantage or Polygon.io.",
+  "fields": [
+    { "name": "event_id",   "type": "string",
+      "doc": "UUID v4 generated at ingestion time." },
+    { "name": "symbol",     "type": "string",
+      "doc": "Ticker symbol, e.g. AAPL." },
+    { "name": "price",      "type": "double",
+      "doc": "Last trade price." },
+    { "name": "volume",     "type": "long",
+      "doc": "Cumulative day volume at tick time." },
+    { "name": "bid",        "type": "double",
+      "doc": "Best bid price." },
+    { "name": "ask",        "type": "double",
+      "doc": "Best ask price." },
+    { "name": "change_pct", "type": "double",
+      "doc": "Percentage change vs prior close." },
+    { "name": "market_cap", "type": ["null", "double"], "default": null,
+      "doc": "Market cap in USD. Null for indices." },
+    { "name": "timestamp",  "type": { "type": "long", "logicalType": "timestamp-millis" },
+      "doc": "Exchange timestamp of the tick." },
+    { "name": "exchange",   "type": "string",
+      "doc": "Exchange identifier, e.g. NASDAQ, NYSE." },
+    { "name": "ingested_at","type": { "type": "long", "logicalType": "timestamp-millis" },
+      "doc": "UTC producer ingestion timestamp." }
+  ]
+}

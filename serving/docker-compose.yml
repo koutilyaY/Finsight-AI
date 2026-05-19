@@ -1,0 +1,174 @@
+version: "3.9"
+
+# FinSight AI — Serving & Observability Layer
+#
+# Services:
+#   FastAPI          — Primary inference + analysis API (port 8000)
+#   Streamlit        — Live demo dashboard (port 8501)
+#   Prometheus       — Metrics collection and alerting (port 9090)
+#   Grafana          — Dashboards and visualisation (port 3000)
+#   AlertManager     — Alert routing (Slack, email, PagerDuty) (port 9093)
+#   Nginx            — Reverse proxy, TLS termination, rate limiting (port 80/443)
+#   Jaeger           — Distributed tracing (port 16686)
+#   Node Exporter    — Host-level metrics (CPU, memory, disk)
+
+services:
+
+  # ── FastAPI serving ──────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: finsight-api
+    ports:
+      - "8000:8000"
+    environment:
+      ENVIRONMENT:          production
+      REDIS_URL:            redis://redis:6379
+      MLFLOW_TRACKING_URI:  http://mlflow:5000
+      FEATURE_API_URL:      http://feature-server:8003
+      OLLAMA_BASE_URL:      http://ollama:11434
+      KAFKA_BOOTSTRAP:      kafka:29092
+      LOG_LEVEL:            INFO
+      WORKERS:              4
+      JAEGER_ENDPOINT:      http://jaeger:14268/api/traces
+    volumes:
+      - ./api:/app/api
+      - api-logs:/app/logs
+    depends_on:
+      - jaeger
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ── Streamlit demo dashboard ──────────────────────────────────────────────
+  streamlit:
+    build:
+      context: .
+      dockerfile: Dockerfile.streamlit
+    container_name: finsight-streamlit
+    ports:
+      - "8501:8501"
+    environment:
+      API_BASE_URL:    http://api:8000
+      FEATURE_API_URL: http://feature-server:8003
+      REDIS_URL:       redis://redis:6379
+      ENVIRONMENT:     demo
+    volumes:
+      - ./dashboard:/app/dashboard
+    command: streamlit run /app/dashboard/streamlit_app.py
+             --server.port 8501
+             --server.address 0.0.0.0
+             --server.headless true
+             --theme.primaryColor "#6366f1"
+             --theme.backgroundColor "#0f172a"
+             --theme.secondaryBackgroundColor "#1e293b"
+             --theme.textColor "#f8fafc"
+
+  # ── Prometheus ────────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    container_name: finsight-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-lifecycle           # Allow config reload via API
+      - --web.enable-admin-api
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 15s
+      retries: 3
+
+  # ── Grafana ───────────────────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:10.4.3
+    container_name: finsight-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER:     admin
+      GF_SECURITY_ADMIN_PASSWORD: finsight123
+      GF_AUTH_ANONYMOUS_ENABLED:  "false"
+      GF_FEATURE_TOGGLES_ENABLE:  publicDashboards
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/overview.json
+      GF_ALERTING_ENABLED:        "false"
+      GF_UNIFIED_ALERTING_ENABLED: "true"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 15s
+      retries: 5
+
+  # ── AlertManager ──────────────────────────────────────────────────────────
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: finsight-alertmanager
+    ports:
+      - "9093:9093"
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+
+  # ── Jaeger (distributed tracing) ──────────────────────────────────────────
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    container_name: finsight-jaeger
+    ports:
+      - "16686:16686"    # Jaeger UI
+      - "14268:14268"    # HTTP collector
+      - "6831:6831/udp"  # UDP compact thrift
+      - "4318:4318"      # OTLP HTTP (used by local Python services)
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      SPAN_STORAGE_TYPE:      memory
+      MEMORY_MAX_TRACES:      50000
+
+  # ── Node Exporter (host metrics) ──────────────────────────────────────────
+  node-exporter:
+    image: prom/node-exporter:v1.8.0
+    container_name: finsight-node-exporter
+    ports:
+      - "9100:9100"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - --path.procfs=/host/proc
+      - --path.rootfs=/rootfs
+      - --path.sysfs=/host/sys
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+
+  # ── Nginx reverse proxy ───────────────────────────────────────────────────
+  nginx:
+    image: nginx:1.26-alpine
+    container_name: finsight-nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api
+      - streamlit
+      - grafana
+
+volumes:
+  prometheus-data:
+  grafana-data:
+  alertmanager-data:
+  api-logs:

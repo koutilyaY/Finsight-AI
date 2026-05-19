@@ -1,0 +1,249 @@
+name: FinSight AI — ML Retraining Pipeline
+
+# Triggers:
+#   Schedule: Weekly on Sunday 2 AM UTC (before market open Monday)
+#   Manual:   workflow_dispatch with configurable lookback
+#   Data drift alert: Called by Airflow via GitHub API when drift detected
+
+on:
+  schedule:
+    - cron: "0 2 * * 0"   # Sunday 2 AM UTC
+  workflow_dispatch:
+    inputs:
+      lookback_days:
+        description: "Training data lookback (days)"
+        default: "180"
+        required: true
+      force_promote:
+        description: "Force promote to Production even if quality gates fail"
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [model-drift-detected]   # Triggered by Airflow via GitHub API
+
+env:
+  AWS_REGION: us-east-1
+  MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+
+jobs:
+
+  # ── Job 1: Train the anomaly model ─────────────────────────────────────────
+  train:
+    name: Train Anomaly Model
+    runs-on: ubuntu-latest
+    outputs:
+      run_id:      ${{ steps.train.outputs.run_id }}
+      cv_auc_roc:  ${{ steps.train.outputs.cv_auc_roc }}
+      precision:   ${{ steps.train.outputs.precision }}
+      gates_passed: ${{ steps.train.outputs.gates_passed }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install ML dependencies
+        run: |
+          pip install -q \
+            mlflow==2.13.0 \
+            xgboost==2.0.3 \
+            scikit-learn==1.5.0 \
+            shap==0.45.1 \
+            pyspark==3.5.1 \
+            delta-spark==3.2.0 \
+            pandas numpy boto3
+
+      - name: Run training pipeline
+        id: train
+        env:
+          GOLD_PATH: s3://finsight-prod-delta-gold
+          MLFLOW_TRACKING_URI: ${{ env.MLFLOW_TRACKING_URI }}
+          LOOKBACK_DAYS: ${{ inputs.lookback_days || '180' }}
+        run: |
+          python -c "
+          import sys, os, json
+          sys.path.insert(0, '.')
+          os.environ['GOLD_PATH'] = os.environ.get('GOLD_PATH', 's3://finsight-prod-delta-gold')
+
+          from ai_core.ml.training.anomaly_trainer import train_and_log
+
+          run_id = train_and_log(
+              lookback_days=int(os.environ.get('LOOKBACK_DAYS', 180))
+          )
+
+          import mlflow
+          mlflow.set_tracking_uri(os.environ['MLFLOW_TRACKING_URI'])
+          client = mlflow.tracking.MlflowClient()
+          run = client.get_run(run_id)
+          metrics = run.data.metrics
+
+          cv_auc = metrics.get('train_cv_auc_roc', 0)
+          precision = metrics.get('train_precision', 0)
+          gates_passed = cv_auc >= 0.80 and precision >= 0.70
+
+          print(f'run_id={run_id}')
+          print(f'cv_auc_roc={cv_auc:.4f}')
+          print(f'precision={precision:.4f}')
+          print(f'gates_passed={gates_passed}')
+
+          # GitHub Actions output
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f'run_id={run_id}\n')
+              f.write(f'cv_auc_roc={cv_auc:.4f}\n')
+              f.write(f'precision={precision:.4f}\n')
+              f.write(f'gates_passed={str(gates_passed).lower()}\n')
+          "
+
+      - name: Post training summary to PR / Slack
+        run: |
+          echo "## ML Training Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Metric | Value | Gate |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|-------|------|" >> $GITHUB_STEP_SUMMARY
+          echo "| CV AUC-ROC | ${{ steps.train.outputs.cv_auc_roc }} | ≥ 0.80 |" >> $GITHUB_STEP_SUMMARY
+          echo "| Precision  | ${{ steps.train.outputs.precision }} | ≥ 0.70 |" >> $GITHUB_STEP_SUMMARY
+          echo "| Gates passed | ${{ steps.train.outputs.gates_passed }} | — |" >> $GITHUB_STEP_SUMMARY
+          echo "| MLflow run_id | ${{ steps.train.outputs.run_id }} | — |" >> $GITHUB_STEP_SUMMARY
+
+  # ── Job 2: Evaluate and compare against current Production ─────────────────
+  evaluate:
+    name: Evaluate vs Production
+    runs-on: ubuntu-latest
+    needs: train
+    outputs:
+      should_promote: ${{ steps.compare.outputs.should_promote }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -q mlflow==2.13.0 xgboost scikit-learn pandas numpy boto3
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Compare staging vs production metrics
+        id: compare
+        env:
+          MLFLOW_TRACKING_URI: ${{ env.MLFLOW_TRACKING_URI }}
+          NEW_RUN_ID:          ${{ needs.train.outputs.run_id }}
+          GATES_PASSED:        ${{ needs.train.outputs.gates_passed }}
+          FORCE_PROMOTE:       ${{ inputs.force_promote || 'false' }}
+        run: |
+          python -c "
+          import os, sys
+          sys.path.insert(0, '.')
+
+          import mlflow
+          mlflow.set_tracking_uri(os.environ['MLFLOW_TRACKING_URI'])
+
+          from ai_core.ml.registry.model_registry import ModelRegistry
+          registry = ModelRegistry()
+
+          comparison = registry.compare_staging_vs_production()
+          print('Staging vs Production comparison:')
+          import json; print(json.dumps(comparison, indent=2))
+
+          gates_passed   = os.environ['GATES_PASSED'] == 'true'
+          force_promote  = os.environ['FORCE_PROMOTE'] == 'true'
+          staging_better = any(c.get('staging_wins') for c in comparison.values())
+
+          should_promote = (gates_passed and staging_better) or force_promote
+
+          print(f'gates_passed={gates_passed}')
+          print(f'staging_better={staging_better}')
+          print(f'force_promote={force_promote}')
+          print(f'should_promote={should_promote}')
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f'should_promote={str(should_promote).lower()}\n')
+          "
+
+  # ── Job 3: Promote to Staging (auto, if gates pass) ────────────────────────
+  promote-staging:
+    name: Promote → Staging
+    runs-on: ubuntu-latest
+    needs: [train, evaluate]
+    if: needs.evaluate.outputs.should_promote == 'true'
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -q mlflow==2.13.0
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Promote model to Staging in MLflow
+        env:
+          MLFLOW_TRACKING_URI: ${{ env.MLFLOW_TRACKING_URI }}
+        run: |
+          python -c "
+          import sys; sys.path.insert(0, '.')
+          from ai_core.ml.registry.model_registry import ModelRegistry
+          registry = ModelRegistry()
+          promoted = registry.promote_to_production(
+              run_id='${{ needs.train.outputs.run_id }}',
+              approved_by='github-actions-auto',
+              reason='Passed quality gates: AUC=${{ needs.train.outputs.cv_auc_roc }}, Precision=${{ needs.train.outputs.precision }}'
+          )
+          print(f'Promotion result: {promoted}')
+          "
+
+      - name: Notify Slack — model promoted
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: ${{ secrets.SLACK_ML_CHANNEL }}
+          slack-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            {
+              "text": "🤖 New anomaly model promoted to Staging",
+              "attachments": [{
+                "color": "good",
+                "fields": [
+                  {"title": "CV AUC-ROC", "value": "${{ needs.train.outputs.cv_auc_roc }}", "short": true},
+                  {"title": "Precision",  "value": "${{ needs.train.outputs.precision }}", "short": true},
+                  {"title": "MLflow Run", "value": "${{ needs.train.outputs.run_id }}", "short": false}
+                ]
+              }]
+            }
+
+  # ── Job 4: Notify on gates failure ─────────────────────────────────────────
+  notify-gates-failure:
+    name: Notify Quality Gates Failed
+    runs-on: ubuntu-latest
+    needs: [train, evaluate]
+    if: needs.evaluate.outputs.should_promote == 'false'
+
+    steps:
+      - name: Notify Slack — quality gates failed
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: ${{ secrets.SLACK_ML_CHANNEL }}
+          slack-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            {
+              "text": "⚠️ ML quality gates failed — model NOT promoted",
+              "attachments": [{
+                "color": "warning",
+                "fields": [
+                  {"title": "CV AUC-ROC", "value": "${{ needs.train.outputs.cv_auc_roc }} (need ≥ 0.80)", "short": true},
+                  {"title": "Precision",  "value": "${{ needs.train.outputs.precision }} (need ≥ 0.70)", "short": true},
+                  {"title": "Action",     "value": "Review training logs in MLflow", "short": false}
+                ]
+              }]
+            }

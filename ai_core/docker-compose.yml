@@ -1,0 +1,103 @@
+version: "3.9"
+
+# FinSight AI — AI / ML Core Layer
+#
+# Services:
+#   MLflow        — experiment tracking, model registry, artifact store
+#   Ollama        — local LLM server (Llama 3.1, Mistral) — $0 alternative to OpenAI
+#   Jupyter       — notebook server for EDA, SHAP analysis, model eval
+#   PostgreSQL    — MLflow backend store (separate DB from Feast registry)
+
+services:
+
+  # ── MLflow ──────────────────────────────────────────────────────────────
+  mlflow-db:
+    image: postgres:16-alpine
+    container_name: finsight-mlflow-db
+    environment:
+      POSTGRES_USER:     mlflow
+      POSTGRES_PASSWORD: mlflow123
+      POSTGRES_DB:       mlflow
+    volumes:
+      - mlflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mlflow"]
+      interval: 10s
+      retries: 5
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.13.0
+    container_name: finsight-mlflow
+    depends_on:
+      mlflow-db:
+        condition: service_healthy
+    ports:
+      - "5001:5000"   # 5000 used by macOS Control Center (AirPlay)
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql://mlflow:mlflow123@mlflow-db/mlflow
+      MLFLOW_DEFAULT_ARTIFACT_ROOT: s3://finsight-mlflow-artifacts
+      AWS_ACCESS_KEY_ID: finsight
+      AWS_SECRET_ACCESS_KEY: finsight123
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000   # MinIO as artifact store
+      GUNICORN_CMD_ARGS: "--bind=0.0.0.0:5000"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        pip install -q psycopg2-binary boto3
+        mlflow server \
+          --backend-store-uri postgresql://mlflow:mlflow123@mlflow-db/mlflow \
+          --default-artifact-root s3://finsight-mlflow-artifacts \
+          --host 0.0.0.0 \
+          --port 5000 \
+          --serve-artifacts
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 15s
+      retries: 5
+
+  # ── Ollama (local LLM — $0 cost, swap with OpenAI via env var) ──────────
+  ollama:
+    image: ollama/ollama:0.1.44
+    container_name: finsight-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    # Pull models on startup: llama3.1:8b (~4.7GB) or mistral:7b (~4.1GB)
+    # Runs on CPU — GPU optional but recommended for speed
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        ollama serve &
+        sleep 5
+        ollama pull llama3.1:8b
+        wait
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+
+  # ── Jupyter (for SHAP analysis + model eval notebooks) ──────────────────
+  jupyter:
+    image: jupyter/scipy-notebook:python-3.11
+    container_name: finsight-jupyter
+    ports:
+      - "8888:8888"
+    environment:
+      JUPYTER_ENABLE_LAB: "yes"
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OLLAMA_BASE_URL: http://ollama:11434
+    volumes:
+      - ./:/home/jovyan/work
+      - jupyter-data:/home/jovyan/.jupyter
+    command: >
+      start-notebook.sh
+        --NotebookApp.token=''
+        --NotebookApp.password=''
+
+volumes:
+  mlflow-db-data:
+  ollama-models:
+  jupyter-data:

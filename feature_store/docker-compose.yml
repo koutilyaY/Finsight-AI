@@ -1,0 +1,114 @@
+version: "3.9"
+
+# FinSight AI — Feature & Vector Store Layer
+#
+# Services:
+#   Redis          — sub-millisecond online feature serving + inference cache
+#   PostgreSQL     — Feast feature registry (tracks feature definitions + lineage)
+#   Chroma         — local vector DB (swap for Pinecone in prod)
+#   Redis Insight  — GUI for Redis inspection
+#   Prometheus     — scrapes Redis + feature server metrics
+
+services:
+
+  # ── Redis (Online Feature Store + Cache) ────────────────────────────────
+  redis:
+    image: redis/redis-stack-server:7.2.0-v10    # Redis + RedisJSON + RediSearch
+    container_name: finsight-redis
+    ports:
+      - "6380:6379"       # 6379 used by retailpulse Redis
+      - "8001:8001"   # Redis Insight UI
+    environment:
+      REDIS_ARGS: "--save 60 1000 --appendonly yes --maxmemory 2gb --maxmemory-policy allkeys-lru"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-insight:
+    image: redis/redisinsight:latest
+    container_name: finsight-redis-insight
+    ports:
+      - "5540:5540"
+    depends_on:
+      redis:
+        condition: service_healthy
+    # Access at http://localhost:5540 — connect to redis:6379
+
+  # ── PostgreSQL (Feast Registry + Feast Offline Store) ───────────────────
+  feast-registry-db:
+    image: postgres:16-alpine
+    container_name: finsight-feast-db
+    ports:
+      - "5434:5432"   # 5434 to avoid conflict with retailpulse postgres on 5433
+    environment:
+      POSTGRES_USER:     feast
+      POSTGRES_PASSWORD: feast123
+      POSTGRES_DB:       feast_registry
+    volumes:
+      - feast-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "feast"]
+      interval: 10s
+      retries: 5
+
+  # ── Chroma Vector DB (local dev; Pinecone in prod) ────────────────────
+  chroma:
+    image: chromadb/chroma:0.6.3
+    container_name: finsight-chroma
+    ports:
+      - "8002:8000"
+    environment:
+      CHROMA_SERVER_AUTH_PROVIDER: ""    # No auth for local dev
+      ANONYMIZED_TELEMETRY: "false"
+      IS_PERSISTENT: "true"
+      PERSIST_DIRECTORY: "/chroma/chroma"
+    volumes:
+      - chroma-data:/chroma/chroma
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      interval: 10s
+      retries: 5
+
+  # ── Feature Server (Feast online serving HTTP API) ────────────────────
+  feature-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.feast
+    container_name: finsight-feature-server
+    ports:
+      - "6566:6566"   # Feast feature server
+    depends_on:
+      redis:
+        condition: service_healthy
+      feast-registry-db:
+        condition: service_healthy
+    environment:
+      REDIS_URL:          redis://redis:6379
+      FEAST_REGISTRY_DB:  postgresql://feast:feast123@feast-registry-db:5432/feast_registry
+      KAFKA_BOOTSTRAP:    kafka:29092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+    volumes:
+      - ./feast:/app/feast
+      - ./feast/feature_store.yaml:/app/feature_store.yaml
+    command: feast serve --host 0.0.0.0 --port 6566 --registry /app/feast/feature_store.yaml
+
+  # ── Redis Exporter (Prometheus metrics) ──────────────────────────────
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.60.0
+    container_name: finsight-redis-exporter
+    ports:
+      - "9121:9121"
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis-data:
+  feast-db-data:
+  chroma-data:

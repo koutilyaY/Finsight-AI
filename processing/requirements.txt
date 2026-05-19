@@ -1,0 +1,36 @@
+# FinSight AI — Processing Layer Dependencies
+
+# Spark + Delta Lake
+pyspark==3.5.1
+delta-spark==3.2.0
+
+# Data quality
+great-expectations==0.18.15
+pandas==2.2.2           # GE uses Pandas for validation
+
+# dbt + Delta Lake adapter
+dbt-core==1.8.0
+dbt-spark==1.8.0        # or dbt-databricks for Databricks
+dbt-utils==1.2.0
+
+# ML / sentiment (Silver layer)
+transformers==4.41.2    # FinBERT
+torch==2.3.0            # FinBERT inference (CPU)
+# torch==2.3.0+cu118    # GPU version — install separately on GPU nodes
+
+# Orchestration
+apache-airflow==2.9.1
+
+# S3 / MinIO client (for table init scripts)
+boto3==1.34.101
+minio==7.2.7
+
+# Kafka (for notify_ai_layer task)
+confluent-kafka==2.4.0
+
+# Dev / testing
+pytest==8.2.0
+pytest-mock==3.14.0
+
+# Logging
+python-json-logger==2.0.7

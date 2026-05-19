@@ -1,0 +1,56 @@
+# gold/dbt_project/dbt_project.yml
+# FinSight AI — Gold Layer dbt Project
+#
+# Gold = business-level aggregates, joins across Silver tables.
+# dbt manages: SQL transforms, lineage, tests, documentation.
+#
+# Why dbt for Gold (not PySpark)?
+#   - SQL is readable by analysts, not just engineers
+#   - dbt tests (unique, not_null, accepted_values) are declarative
+#   - dbt docs gives free lineage graph to show interviewers
+#   - Incremental models handle large tables efficiently
+#   - Source freshness alerts built-in
+
+name: "finsight"
+version: "1.0.0"
+config-version: 2
+
+profile: "finsight"          # Matches profiles.yml (connection config)
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  finsight:
+    # Staging: thin views over Silver Delta tables (no business logic)
+    staging:
+      +materialized: view
+      +tags: ["staging"]
+
+    # Intermediate: joins and enrichment
+    intermediate:
+      +materialized: table
+      +tags: ["intermediate"]
+
+    # Marts: final Gold tables consumed by AI agents and dashboards
+    marts:
+      +materialized: incremental           # Only process new records
+      +unique_key: "surrogate_key"
+      +on_schema_change: "append_new_columns"
+      +tags: ["gold", "mart"]
+      +post-hook:
+        - "{{ optimize_delta(this) }}"    # Custom macro: OPTIMIZE + ZORDER
+
+vars:
+  # Controls incremental lookback window. Override in CI for full refresh.
+  lookback_hours: 24
+  finbert_confidence_threshold: 0.6      # Only trust high-confidence sentiment
+
+# Global tests applied to every model
+tests:
+  +severity: warn                         # Warn, don't fail, in dev

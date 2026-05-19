@@ -1,0 +1,67 @@
+{
+  "type": "record",
+  "name": "NewsEvent",
+  "namespace": "com.finsight.ingestion.v1",
+  "doc": "Raw financial news article ingested from NewsAPI or RSS feeds.",
+  "fields": [
+    {
+      "name": "event_id",
+      "type": "string",
+      "doc": "MD5 fingerprint of the article URL — natural dedup key."
+    },
+    {
+      "name": "source",
+      "type": "string",
+      "doc": "Publisher name, e.g. Reuters, Bloomberg, CNBC."
+    },
+    {
+      "name": "title",
+      "type": "string",
+      "doc": "Article headline, truncated to 500 chars."
+    },
+    {
+      "name": "content",
+      "type": "string",
+      "doc": "Article body or description, truncated to 5000 chars."
+    },
+    {
+      "name": "url",
+      "type": "string",
+      "doc": "Canonical article URL."
+    },
+    {
+      "name": "published_at",
+      "type": { "type": "long", "logicalType": "timestamp-millis" },
+      "doc": "UTC publish timestamp in milliseconds."
+    },
+    {
+      "name": "author",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Author name if available."
+    },
+    {
+      "name": "symbols",
+      "type": { "type": "array", "items": "string" },
+      "default": [],
+      "doc": "Ticker symbols mentioned in the article, e.g. [AAPL, MSFT]."
+    },
+    {
+      "name": "sentiment_hint",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Pre-labelled sentiment if available from source. Null = computed downstream."
+    },
+    {
+      "name": "ingested_at",
+      "type": { "type": "long", "logicalType": "timestamp-millis" },
+      "doc": "UTC timestamp when this event hit the Kafka producer."
+    },
+    {
+      "name": "schema_version",
+      "type": "string",
+      "default": "1.0",
+      "doc": "Schema version for lineage tracking."
+    }
+  ]
+}

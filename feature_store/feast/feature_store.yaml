@@ -1,0 +1,47 @@
+# feast/feature_store.yaml
+#
+# Feast project configuration — the single file that wires together:
+#   Offline store  → Delta Lake (Gold tables on MinIO/S3)
+#   Online store   → Redis (sub-millisecond feature serving)
+#   Registry       → PostgreSQL (feature definitions, lineage, versioning)
+#   Entity key     → Protobuf serialization for compact Redis keys
+#
+# Interview talking point:
+#   "Feast separates the offline store (historical features for training)
+#    from the online store (low-latency features for inference). Without this
+#    separation, you'd either retrain on stale features or serve predictions
+#    slowly while hitting the data warehouse. The point-in-time join in the
+#    offline store prevents training-serving skew — the #1 cause of silent
+#    ML model degradation in production."
+
+project: finsight
+provider: local    # 'aws' in production (MSK, ElastiCache, S3, RDS)
+
+registry:
+  registry_type: sql
+  path: postgresql://feast:feast123@feast-registry-db:5432/feast_registry
+  cache_ttl_seconds: 60    # Cache registry reads for 60s (reduces DB load)
+
+offline_store:
+  type: spark
+  spark_launcher: standalone
+  spark_conf:
+    spark.master: "spark://spark-master:7077"
+    spark.sql.extensions: io.delta.sql.DeltaSparkSessionExtension
+    spark.sql.catalog.spark_catalog: org.apache.spark.sql.delta.catalog.DeltaCatalog
+    spark.hadoop.fs.s3a.endpoint: "http://minio:9000"
+    spark.hadoop.fs.s3a.access.key: "finsight"
+    spark.hadoop.fs.s3a.secret.key: "finsight123"
+    spark.hadoop.fs.s3a.path.style.access: "true"
+  staging_location: s3a://finsight-checkpoints/feast-staging/
+
+online_store:
+  type: redis
+  connection_string: "redis://redis:6379"
+  key_ttl_seconds: 86400      # 24h TTL for online features
+  full_scan_one_hot_encoding: false
+
+entity_key_serialization_version: 2    # Protobuf v2 for compact keys
+
+flags:
+  alpha_features: false

@@ -1,0 +1,86 @@
+# monitoring/alerts.yml
+# Prometheus alerting rules for FinSight Ingestion Layer
+# Load via prometheus.yml:  rule_files: ["alerts.yml"]
+
+groups:
+  - name: finsight_ingestion
+    interval: 30s
+    rules:
+
+      # ── Producer health ──────────────────────────────────────────
+
+      - alert: ProducerDLQSpike
+        expr: rate(finsight_dlq_messages_total[5m]) > 5
+        for: 2m
+        labels:
+          severity: warning
+          layer: ingestion
+        annotations:
+          summary: "DLQ receiving >5 msg/s on {{ $labels.source_topic }}"
+          description: >
+            Dead letter queue rate on {{ $labels.source_topic }} is
+            {{ $value | humanize }}/s. Investigate producer logs for
+            serialisation or connectivity errors.
+
+      - alert: ProducerHighLatency
+        expr: histogram_quantile(0.95, rate(finsight_produce_latency_seconds_bucket[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          layer: ingestion
+        annotations:
+          summary: "P95 produce latency > 500ms on {{ $labels.topic }}"
+          description: >
+            P95 Kafka produce latency is {{ $value | humanizeDuration }}.
+            Check broker health and network connectivity.
+
+      - alert: ProducerZeroThroughput
+        expr: rate(finsight_messages_produced_total{status="success"}[10m]) == 0
+        for: 10m
+        labels:
+          severity: critical
+          layer: ingestion
+        annotations:
+          summary: "No messages produced on {{ $labels.topic }} for 10 min"
+          description: >
+            Producer for {{ $labels.topic }} has produced 0 messages
+            in the last 10 minutes. Pod may have crashed.
+
+      - alert: FetchErrorsElevated
+        expr: rate(finsight_fetch_errors_total[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+          layer: ingestion
+        annotations:
+          summary: "Fetch errors on {{ $labels.producer }}: {{ $labels.error_type }}"
+          description: >
+            {{ $labels.producer }} is logging {{ $value | humanize }}/s
+            {{ $labels.error_type }} errors. External API may be degraded.
+
+      # ── Kafka broker health ──────────────────────────────────────
+
+      - alert: KafkaUnderReplicatedPartitions
+        expr: kafka_server_replicamanager_underreplicatedpartitions > 0
+        for: 1m
+        labels:
+          severity: critical
+          layer: ingestion
+        annotations:
+          summary: "Kafka has under-replicated partitions"
+          description: >
+            {{ $value }} partitions are under-replicated.
+            A broker may be down or lagging.
+
+      - alert: KafkaConsumerGroupLag
+        expr: kafka_consumergroup_lag_sum > 50000
+        for: 5m
+        labels:
+          severity: warning
+          layer: ingestion
+        annotations:
+          summary: "Consumer group {{ $labels.consumergroup }} is lagging"
+          description: >
+            Group {{ $labels.consumergroup }} on {{ $labels.topic }} has
+            {{ $value | humanize }} messages of lag. Silver-layer processing
+            may be falling behind ingestion rate.

@@ -1,0 +1,26 @@
+{
+  "type": "record",
+  "name": "EarningsTranscript",
+  "namespace": "com.finsight.ingestion.v1",
+  "doc": "Earnings call transcript, transcribed via OpenAI Whisper from audio or pulled from text source.",
+  "fields": [
+    { "name": "event_id",        "type": "string",
+      "doc": "Composite key: {symbol}_{quarter}_{fiscal_year}" },
+    { "name": "symbol",          "type": "string" },
+    { "name": "company_name",    "type": "string" },
+    { "name": "quarter",         "type": "string",
+      "doc": "Q1 | Q2 | Q3 | Q4" },
+    { "name": "fiscal_year",     "type": "int" },
+    { "name": "transcript_text", "type": "string",
+      "doc": "Full transcript text. May be 50K+ chars for long calls." },
+    { "name": "audio_url",       "type": ["null", "string"], "default": null,
+      "doc": "Source audio URL if transcribed via Whisper. Null if text source." },
+    { "name": "duration_seconds","type": ["null", "int"], "default": null,
+      "doc": "Call duration. Null if text-only source." },
+    { "name": "whisper_model",   "type": "string", "default": "base",
+      "doc": "Whisper model used: tiny | base | small | medium | large-v3" },
+    { "name": "call_date",       "type": "string",
+      "doc": "ISO 8601 date of the earnings call." },
+    { "name": "ingested_at",     "type": { "type": "long", "logicalType": "timestamp-millis" } }
+  ]
+}

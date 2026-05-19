@@ -1,0 +1,197 @@
+# helm/finsight/values.yaml  — default values (overridden per environment)
+
+global:
+  environment:   prod
+  imageTag:      latest
+  ecrRegistry:   ""              # Set via --set in CI/CD
+
+# ── API Service ──────────────────────────────────────────────────────────────
+api:
+  enabled:  true
+  replicas: 3                    # Minimum 3 for HA across AZs
+  image:
+    repository: "{{ .Values.global.ecrRegistry }}/finsight/api"
+    tag:        "{{ .Values.global.imageTag }}"
+    pullPolicy: IfNotPresent
+
+  resources:
+    requests:
+      cpu:    "500m"
+      memory: "512Mi"
+    limits:
+      cpu:    "2000m"
+      memory: "2Gi"
+
+  # Horizontal Pod Autoscaler
+  hpa:
+    enabled:         true
+    minReplicas:     3
+    maxReplicas:     20
+    targetCPU:       70          # Scale out at 70% CPU
+    targetMemory:    80
+
+  # Pod Disruption Budget — never take more than 1 pod down at a time
+  pdb:
+    enabled:        true
+    minAvailable:   2
+
+  # Rolling update — zero downtime deploys
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge:       1
+      maxUnavailable: 0
+
+  # Kubernetes probes
+  livenessProbe:
+    httpGet: { path: /health, port: 8000 }
+    initialDelaySeconds: 15
+    periodSeconds:       15
+    failureThreshold:    3
+
+  readinessProbe:
+    httpGet: { path: /ready, port: 8000 }
+    initialDelaySeconds: 10
+    periodSeconds:       10
+    failureThreshold:    2
+
+  # Pod security context
+  securityContext:
+    runAsNonRoot: true
+    runAsUser:    1000
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities: { drop: ["ALL"] }
+
+  # Service
+  service:
+    type:       ClusterIP
+    port:       80
+    targetPort: 8000
+
+  # Environment variables (non-sensitive)
+  env:
+    LOG_LEVEL:    INFO
+    WORKERS:      "4"
+    ENVIRONMENT:  "{{ .Values.global.environment }}"
+
+  # Secrets (injected from K8s secrets / AWS Secrets Manager)
+  envFromSecrets:
+    - name: REDIS_URL
+      secretName: finsight-redis
+      key: url
+    - name: MLFLOW_TRACKING_URI
+      secretName: finsight-mlflow
+      key: tracking_uri
+
+  # Node affinity — run on api node group
+  nodeSelector:
+    role: api
+  tolerations:
+    - key: role, operator: Equal, value: api, effect: NoSchedule
+
+# ── Feature Server ───────────────────────────────────────────────────────────
+featureServer:
+  enabled:  true
+  replicas: 2
+  image:
+    repository: "{{ .Values.global.ecrRegistry }}/finsight/feature-store"
+    tag:        "{{ .Values.global.imageTag }}"
+  resources:
+    requests: { cpu: "250m", memory: "256Mi" }
+    limits:   { cpu: "1000m", memory: "1Gi" }
+  hpa:
+    enabled:     true
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPU:   70
+  nodeSelector: { role: api }
+
+# ── Streamlit Dashboard ───────────────────────────────────────────────────────
+streamlit:
+  enabled:  true
+  replicas: 2
+  image:
+    repository: "{{ .Values.global.ecrRegistry }}/finsight/streamlit"
+    tag:        "{{ .Values.global.imageTag }}"
+  resources:
+    requests: { cpu: "250m", memory: "512Mi" }
+    limits:   { cpu: "1000m", memory: "2Gi" }
+  nodeSelector: { role: api }
+
+# ── MLflow ────────────────────────────────────────────────────────────────────
+mlflow:
+  enabled:  true
+  replicas: 1           # MLflow doesn't need HA — it's a read-heavy UI
+  image:
+    repository: "ghcr.io/mlflow/mlflow"
+    tag:        "v2.13.0"
+  resources:
+    requests: { cpu: "250m", memory: "512Mi" }
+    limits:   { cpu: "1000m", memory: "2Gi" }
+  serviceAccount:
+    create: true
+    annotations:
+      eks.amazonaws.com/role-arn: ""   # Set per environment in values-prod.yaml
+  nodeSelector: { role: system }
+
+# ── Ingestion producers ───────────────────────────────────────────────────────
+ingestion:
+  enabled: true
+  image:
+    repository: "{{ .Values.global.ecrRegistry }}/finsight/ingestion"
+    tag:        "{{ .Values.global.imageTag }}"
+
+  # One Deployment per producer type (independent scaling + failure isolation)
+  newsProducer:
+    replicas: 1
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+
+  marketProducer:
+    replicas: 1
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+
+  secProducer:
+    replicas: 1
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+
+  nodeSelector: { role: system }
+
+# ── Monitoring stack ──────────────────────────────────────────────────────────
+monitoring:
+  prometheus:
+    enabled: true
+    retention: 30d
+    storage:   50Gi
+
+  grafana:
+    enabled:       true
+    adminPassword: ""   # Set via secret in values-prod.yaml
+
+  alertmanager:
+    enabled: true
+
+# ── Ingress (AWS ALB) ─────────────────────────────────────────────────────────
+ingress:
+  enabled: true
+  className: alb
+  annotations:
+    kubernetes.io/ingress.class:               alb
+    alb.ingress.kubernetes.io/scheme:          internet-facing
+    alb.ingress.kubernetes.io/target-type:     ip
+    alb.ingress.kubernetes.io/certificate-arn: ""   # Set per env
+    alb.ingress.kubernetes.io/ssl-redirect:    "443"
+    alb.ingress.kubernetes.io/healthcheck-path: /health
+  hosts:
+    - host: api.finsight.ai
+      paths: [{ path: /api, pathType: Prefix, service: api }]
+    - host: finsight.ai
+      paths: [{ path: /, pathType: Prefix, service: streamlit }]
+    - host: grafana.finsight.ai
+      paths: [{ path: /, pathType: Prefix, service: grafana }]

@@ -1,0 +1,115 @@
+# helm/finsight/templates/spark-silver-job.yaml
+#
+# SparkApplication CRD managed by the Spark Operator.
+# Submitted on a schedule via Airflow (KubernetesPodOperator calls kubectl apply).
+#
+# Why Spark Operator over Spark Submit directly?
+#   Operator handles: pod lifecycle, driver/executor failure recovery,
+#   resource requests, log collection, and structured status reporting.
+#   Direct spark-submit would require a separate driver pod management solution.
+#
+# Resource strategy (r5.2xlarge = 8 vCPU, 64 GB):
+#   Driver:   2 vCPU, 4 GB  (coordination, minimal work)
+#   Executor: 4 vCPU, 16 GB × 3 = 12 vCPU, 48 GB total
+#   Fits 3 executors on 2 r5.2xlarge nodes with headroom.
+
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: SparkApplication
+metadata:
+  name: finsight-silver-news
+  namespace: finsight
+  labels:
+    app: finsight
+    component: spark-silver
+    environment: {{ .Values.global.environment }}
+spec:
+  type:                Python
+  pythonVersion:       "3"
+  mode:                cluster
+  image:               "{{ .Values.global.ecrRegistry }}/finsight/processing:{{ .Values.global.imageTag }}"
+  imagePullPolicy:     IfNotPresent
+  mainApplicationFile: "local:///app/processing/silver/news_silver.py"
+
+  # Spark configuration
+  sparkConf:
+    spark.sql.extensions:           "io.delta.sql.DeltaSparkSessionExtension"
+    spark.sql.catalog.spark_catalog: "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+    spark.sql.shuffle.partitions:    "24"
+    spark.sql.adaptive.enabled:      "true"
+    spark.serializer:                "org.apache.spark.serializer.KryoSerializer"
+    spark.hadoop.fs.s3a.impl:        "org.apache.hadoop.fs.s3a.S3AFileSystem"
+    spark.hadoop.fs.s3a.aws.credentials.provider: "com.amazonaws.auth.WebIdentityTokenCredentialsProvider"
+
+  hadoopConf:
+    fs.s3a.aws.credentials.provider: "com.amazonaws.auth.WebIdentityTokenCredentialsProvider"
+
+  restartPolicy:
+    type:                OnFailure
+    onFailureRetries:    2
+    onFailureRetryInterval: 30
+    onSubmissionFailureRetries: 3
+
+  volumes:
+    - name: tmp
+      emptyDir: {}
+
+  driver:
+    cores:        2
+    coreLimit:    "2500m"
+    memory:       "4g"
+    memoryOverhead: "512m"
+    serviceAccount: finsight-spark-sa
+
+    annotations:
+      eks.amazonaws.com/role-arn: "{{ .Values.mlflow.serviceAccount.annotations }}"   # IRSA
+
+    envVars:
+      - name:  ENVIRONMENT
+        value: "{{ .Values.global.environment }}"
+      - name:  BRONZE_PATH
+        value: "s3a://finsight-{{ .Values.global.environment }}-delta-bronze"
+      - name:  SILVER_PATH
+        value: "s3a://finsight-{{ .Values.global.environment }}-delta-silver"
+      - name:  GOLD_PATH
+        value: "s3a://finsight-{{ .Values.global.environment }}-delta-gold"
+    envFrom:
+      - secretRef: { name: finsight-spark-secrets }
+
+    tolerations:
+      - key: role, operator: Equal, value: spark, effect: NoSchedule
+    nodeSelector:
+      role: spark
+
+    volumeMounts:
+      - name: tmp, mountPath: /tmp
+
+  executor:
+    cores:        4
+    coreLimit:    "4500m"
+    memory:       "16g"
+    memoryOverhead: "2g"
+    instances:    3
+    serviceAccount: finsight-spark-sa
+
+    annotations:
+      eks.amazonaws.com/role-arn: "{{ .Values.mlflow.serviceAccount.annotations }}"
+
+    envVars:
+      - name: SCHEMA_REGISTRY_URL
+        valueFrom:
+          secretKeyRef: { name: finsight-kafka-secrets, key: schema_registry_url }
+
+    tolerations:
+      - key: role, operator: Equal, value: spark, effect: NoSchedule
+    nodeSelector:
+      role: spark
+
+    volumeMounts:
+      - name: tmp, mountPath: /tmp
+
+  monitoring:
+    exposeDriverMetrics:   true
+    exposeExecutorMetrics: true
+    prometheus:
+      jmxExporterJar: "/prometheus/jmx_prometheus_javaagent.jar"
+      port:           8090

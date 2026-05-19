@@ -1,0 +1,25 @@
+{
+  "name": "newsapi-http-source",
+  "config": {
+    "connector.class": "io.confluent.connect.http.HttpSourceConnector",
+    "tasks.max": "1",
+
+    "http.api.url": "https://newsapi.org/v2/everything",
+    "http.request.headers": "X-Api-Key:${env:NEWSAPI_KEY},Accept:application/json",
+    "http.request.parameters": "q=earnings OR revenue OR 'stock market'&language=en&sortBy=publishedAt&pageSize=100",
+
+    "topic": "raw.news.connect",
+    "http.poll.interval.ms": "300000",
+
+    "value.converter": "io.confluent.connect.avro.AvroConverter",
+    "value.converter.schema.registry.url": "http://schema-registry:8081",
+    "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+
+    "errors.tolerance": "all",
+    "errors.deadletterqueue.topic.name": "raw.news.connect.dlq",
+    "errors.deadletterqueue.topic.replication.factor": "1",
+    "errors.deadletterqueue.context.headers.enable": "true",
+    "errors.log.enable": "true",
+    "errors.log.include.messages": "true"
+  }
+}
