@@ -19,7 +19,7 @@ provider: local    # 'aws' in production (MSK, ElastiCache, S3, RDS)
 
 registry:
   registry_type: sql
-  path: postgresql://feast:feast123@feast-registry-db:5432/feast_registry
+  path: postgresql://feast:${FEAST_DB_PASSWORD}@feast-registry-db:5432/feast_registry
   cache_ttl_seconds: 60    # Cache registry reads for 60s (reduces DB load)
 
 offline_store:
@@ -30,8 +30,8 @@ offline_store:
     spark.sql.extensions: io.delta.sql.DeltaSparkSessionExtension
     spark.sql.catalog.spark_catalog: org.apache.spark.sql.delta.catalog.DeltaCatalog
     spark.hadoop.fs.s3a.endpoint: "http://minio:9000"
-    spark.hadoop.fs.s3a.access.key: "finsight"
-    spark.hadoop.fs.s3a.secret.key: "finsight123"
+    spark.hadoop.fs.s3a.access.key: "${MINIO_ROOT_USER}"
+    spark.hadoop.fs.s3a.secret.key: "${MINIO_ROOT_PASSWORD}"
     spark.hadoop.fs.s3a.path.style.access: "true"
   staging_location: s3a://finsight-checkpoints/feast-staging/
 

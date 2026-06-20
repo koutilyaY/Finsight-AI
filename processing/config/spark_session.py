@@ -12,8 +12,8 @@ from pyspark.sql import SparkSession
 
 # S3 / MinIO endpoint — swapped for real AWS S3 in prod via env var
 S3_ENDPOINT      = os.environ.get("S3_ENDPOINT",      "http://minio:9000")
-S3_ACCESS_KEY    = os.environ.get("S3_ACCESS_KEY",    "finsight")
-S3_SECRET_KEY    = os.environ.get("S3_SECRET_KEY",    "finsight123")
+S3_ACCESS_KEY    = os.environ.get("S3_ACCESS_KEY",    "")  # set via MINIO_ROOT_USER / .env
+S3_SECRET_KEY    = os.environ.get("S3_SECRET_KEY",    "")  # set via MINIO_ROOT_PASSWORD / .env
 KAFKA_BOOTSTRAP  = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092")
 
 # Delta Lake paths (s3a:// in prod, local path supported for unit tests)

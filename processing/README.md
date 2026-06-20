@@ -49,7 +49,7 @@ python scripts/delta_maintenance.py
 
 **Airflow UI:** http://localhost:8090 (admin/admin)
 **Spark UI:** http://localhost:8080
-**MinIO UI:** http://localhost:9001 (finsight/finsight123)
+**MinIO UI:** http://localhost:9001 ($MINIO_ROOT_USER / $MINIO_ROOT_PASSWORD, see .env)
 
 ## Key design decisions
 

@@ -63,7 +63,12 @@ if ! $DEMO_ONLY; then
         exit 0
     fi
 
+    # Export every var so docker-compose interpolation (${VAR}) picks them up.
+    # (docker compose auto-loads .env only from each compose file's own dir,
+    #  not the repo root, so we export instead.)
+    set -a
     source .env 2>/dev/null || true
+    set +a
     if [ -z "${NEWSAPI_KEY:-}" ] || [ "$NEWSAPI_KEY" = "your_newsapi_key_here" ]; then
         warn "NEWSAPI_KEY not set in .env — news producer will not run"
     fi
@@ -231,11 +236,11 @@ section "FinSight AI is ready!"
 echo ""
 echo -e "  ${GREEN}📊 Dashboard${NC}    http://localhost:8501   ← Start here for the demo"
 echo -e "  ${GREEN}🔌 API Docs${NC}    http://localhost:8000/docs"
-echo -e "  ${GREEN}📈 Grafana${NC}     http://localhost:3000   admin / finsight123"
+echo -e "  ${GREEN}📈 Grafana${NC}     http://localhost:3000   admin / \$GRAFANA_ADMIN_PASSWORD (see .env)"
 echo -e "  ${GREEN}🔍 Jaeger${NC}      http://localhost:16686"
 echo -e "  ${GREEN}🗄️  MLflow${NC}      http://localhost:5000"
 echo -e "  ${GREEN}📨 Kafdrop${NC}     http://localhost:9000"
-echo -e "  ${GREEN}🗃️  MinIO${NC}        http://localhost:9001   finsight / finsight123"
+echo -e "  ${GREEN}🗃️  MinIO${NC}        http://localhost:9001   \$MINIO_ROOT_USER / \$MINIO_ROOT_PASSWORD (see .env)"
 echo ""
 echo -e "  ${YELLOW}PIDs:${NC} Feature API=$FEAT_PID  API=$API_PID  Dashboard=$DASH_PID"
 echo -e "  ${YELLOW}Stop:${NC} kill $FEAT_PID $API_PID $DASH_PID"

@@ -46,7 +46,7 @@ services:
       - "5434:5432"   # 5434 to avoid conflict with retailpulse postgres on 5433
     environment:
       POSTGRES_USER:     feast
-      POSTGRES_PASSWORD: feast123
+      POSTGRES_PASSWORD: ${FEAST_DB_PASSWORD}
       POSTGRES_DB:       feast_registry
     volumes:
       - feast-db-data:/var/lib/postgresql/data
@@ -88,7 +88,7 @@ services:
         condition: service_healthy
     environment:
       REDIS_URL:          redis://redis:6379
-      FEAST_REGISTRY_DB:  postgresql://feast:feast123@feast-registry-db:5432/feast_registry
+      FEAST_REGISTRY_DB:  postgresql://feast:${FEAST_DB_PASSWORD}@feast-registry-db:5432/feast_registry
       KAFKA_BOOTSTRAP:    kafka:29092
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
     volumes:

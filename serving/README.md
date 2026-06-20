@@ -26,7 +26,7 @@ locust -f scripts/load_test.py --host http://localhost:8000 --users 20 --spawn-r
 |---|---|---|
 | Streamlit | http://localhost:8501 | **Main demo dashboard** |
 | FastAPI | http://localhost:8000/docs | API documentation |
-| Grafana | http://localhost:3000 | Metrics dashboards (admin/finsight123) |
+| Grafana | http://localhost:3000 | Metrics dashboards (admin / $GRAFANA_ADMIN_PASSWORD, see .env) |
 | Prometheus | http://localhost:9090 | Raw metrics + alert rules |
 | Jaeger | http://localhost:16686 | Distributed traces |
 | AlertManager | http://localhost:9093 | Alert routing config |

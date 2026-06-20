@@ -24,10 +24,10 @@ All ports below are **host** ports. Several were remapped from the original defa
 | Feature Serving API | 8003 | Redis + Chroma feature retrieval |
 | Streamlit Dashboard | 8501 | Primary demo UI |
 | MLflow | 5001 | Remapped (5000 = macOS AirPlay) |
-| Grafana | 3000 | admin / finsight123 |
+| Grafana | 3000 | admin / $GRAFANA_ADMIN_PASSWORD (see .env) |
 | Jaeger UI | 16686 | Distributed tracing |
 | Kafdrop | 9005 | Kafka browser (9000 in use) |
-| MinIO Web UI | 9003 | finsight / finsight123 (9001 in use) |
+| MinIO Web UI | 9003 | $MINIO_ROOT_USER / $MINIO_ROOT_PASSWORD (see .env) (9001 in use) |
 | MinIO S3 API | 9002 | Internal use |
 | Kafka | 9094 | Host access (9092 in use) |
 | Schema Registry | 8081 | |
@@ -230,10 +230,10 @@ Expected main API response:
 | **API Docs** | http://localhost:8000/docs | — |
 | **Feature API Docs** | http://localhost:8003/docs | — |
 | **MLflow** | http://localhost:5001 | — |
-| **Grafana** | http://localhost:3000 | admin / finsight123 |
+| **Grafana** | http://localhost:3000 | admin / $GRAFANA_ADMIN_PASSWORD (see .env) |
 | **Jaeger** | http://localhost:16686 | — |
 | **Kafdrop** | http://localhost:9005 | — |
-| **MinIO** | http://localhost:9003 | finsight / finsight123 |
+| **MinIO** | http://localhost:9003 | $MINIO_ROOT_USER / $MINIO_ROOT_PASSWORD (see .env) |
 | **Prometheus** | http://localhost:9090 | — |
 | **Jupyter** | http://localhost:8888 | no password |
 

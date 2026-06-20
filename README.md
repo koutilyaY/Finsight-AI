@@ -40,10 +40,10 @@ Then open:
 | API docs | http://localhost:8000/docs | — |
 | Feature API docs | http://localhost:8003/docs | — |
 | MLflow | http://localhost:5001 | — |
-| Grafana | http://localhost:3000 | `admin` / `finsight123` |
+| Grafana | http://localhost:3000 | `admin` / `$GRAFANA_ADMIN_PASSWORD` (see `.env`) |
 | Jaeger | http://localhost:16686 | — |
 | Kafdrop | http://localhost:9005 | — |
-| MinIO | http://localhost:9003 | `finsight` / `finsight123` |
+| MinIO | http://localhost:9003 | `$MINIO_ROOT_USER` / `$MINIO_ROOT_PASSWORD` (see `.env`) |
 | Prometheus | http://localhost:9090 | — |
 
 <details>
@@ -204,7 +204,7 @@ Tests are designed to run without external services (e.g. `fakeredis`, mock LLM)
 | Tool | Port | What you see |
 |---|---|---|
 | **Prometheus** | 9090 | Custom metrics: latency, cache hit rate, model health |
-| **Grafana** | 3000 | Dashboards (P95 latency, cache hit, model/quality panels) — `admin` / `finsight123` |
+| **Grafana** | 3000 | Dashboards (P95 latency, cache hit, model/quality panels) — `admin` / `$GRAFANA_ADMIN_PASSWORD` (see `.env`) |
 | **Jaeger** | 16686 | OpenTelemetry traces of the full agent execution graph |
 | **Alertmanager** | 9093 | Alert routing (model-drift, freshness, error-rate rules) |
 
