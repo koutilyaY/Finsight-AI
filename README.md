@@ -1,396 +1,223 @@
 # FinSight AI
 
-> Production financial intelligence platform. Ingest 1M+ events/day via Kafka → Transform through medallion → Orchestrate 6 autonomous AI agents → Ship insights in <10 min (vs 4 hrs manual). Zero-cost locally, scales to EKS.
+**Real-time financial-intelligence platform.** Streams market, news, and SEC data through a Kafka → Spark/Delta medallion, serves point-in-time features from Feast/Redis, and reasons over them with a 6-agent LangGraph crew plus an XGBoost anomaly model — exposed via FastAPI and a Streamlit dashboard.
+
+Runs end-to-end **on a laptop for $0** with local Ollama. Ships with Terraform (EKS) and Helm for cloud deployment.
+
+<p>
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white">
+  <img alt="Kafka + Avro" src="https://img.shields.io/badge/Kafka-Avro%20%2B%20Schema%20Registry-231F20?logo=apachekafka&logoColor=white">
+  <img alt="Spark + Delta" src="https://img.shields.io/badge/Spark-Delta%20Lake-E25A1C?logo=apachespark&logoColor=white">
+  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-6%20agents-1C3C3C">
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-serving-009688?logo=fastapi&logoColor=white">
+  <img alt="Observability" src="https://img.shields.io/badge/Prometheus%20%2B%20Grafana%20%2B%20Jaeger-observability-E6522C?logo=prometheus&logoColor=white">
+  <img alt="Cost" src="https://img.shields.io/badge/local%20cost-%240-success">
+</p>
 
 ---
 
-## One-liner
+## TL;DR — quickstart
 
-**Real-time Kafka → Spark medallion (Bronze/Silver/Gold via Delta + dbt) → Feast feature store + Redis → LangGraph 6-agent orchestration + XGBoost ensemble (AUC-ROC 0.91) + RAG retrieval → FastAPI → Streamlit dashboard + Prometheus observability.**
-
-Deploy locally via `docker-compose` ($0). Optionally scale to Databricks/EKS with one config change.
-
----
-
-## Why this project stands out
-
-| Signal | What I Built |
-|---|---|
-| **Data scale** | 1M+ financial events/day through Kafka, exact-once semantics, schema versioning |
-| **Architecture depth** | 6-layer system (ingest → stream → feature → AI → serve → observe) |
-| **ML sophistication** | XGBoost + Isolation Forest ensemble (AUC-ROC 0.91), SHAP explanations, point-in-time correct features |
-| **AI engineering** | LangGraph multi-agent (6 specialized ReAct agents), RAG with RAGAS observability, swappable LLM (Ollama/$0 ↔ OpenAI) |
-| **Production rigor** | Great Expectations quality gates, dbt testing (15+ tests per model), MLflow model registry with auto-promotion, Prometheus/Grafana/Jaeger observability, 14 alert rules |
-| **Cost discipline** | Entire system runs for $0 on your laptop. Scales to production on EKS without code change |
-| **Code quality** | 82 files, ~9,500 LOC, 5 test suites (75 unit tests), zero external service dependencies for testing |
-
----
-
-## System architecture
-
-```
-LAYER 1: INGESTION (Kafka + Avro)
-NewsAPI, Alpha Vantage, SEC EDGAR, Whisper → Kafka (4 topics) → Schema Registry
-
-         ↓ Avro schemas, FULL_TRANSITIVE compatibility
-
-LAYER 2: MEDALLION (Spark + Delta Lake)
-Bronze (raw, append-only) ↔ Silver (FinBERT, OHLCV, Z-score) ↔ Gold (dbt)
-Airflow DAG · Great Expectations validation · OPTIMIZE + ZORDER maintenance
-
-         ↓ Delta Lake merge semantics, exactly-once
-
-LAYER 3: FEATURES & VECTORS (Feast + Redis + Chroma)
-Feast (14 typed features, 2 FeatureViews, point-in-time correct)
-Redis cache <10ms retrieval · Chroma embedding index (4 collections)
-
-         ↓ Cached features + RAG context
-
-LAYER 4: AI CORE (LangGraph + XGBoost + Ollama/OpenAI)
-Supervisor orchestrates 6 ReAct agents:
-  - Research (query gold layer, synthesize trends)
-  - RAG retrieval (Chroma search + cross-encoder rerank)
-  - SQL query agent (compose Spark SQL)
-  - Sentiment analysis (FinBERT UDF + agent)
-  - Anomaly detection (XGBoost inference + SHAP)
-  - Report generation (structured output)
-
-         ↓ LLM state machine, tool calling
-
-LAYER 5: SERVING & OBSERVABILITY
-FastAPI (async SSE streaming) · Streamlit dashboard
-Prometheus (35+ metrics) + Grafana (14 rules) + Jaeger (OpenTelemetry traces)
-Load testing: Locust · Rollback: MLflow model registry
-```
-
----
-
-## Get started in 5 minutes
-
-### Prerequisites
-- Docker (required) | Python 3.11+ (for local dev)
-- Free API keys: newsapi.org, alphavantage.co (both have free tiers)
-- Ollama (4.7 GB, one-time download)
-
-### Quick start
+> No single root `docker-compose.yml`. Each of the five layers owns its own compose file. `./setup.sh` is the one-command path that boots every layer, bootstraps Kafka/Feast, and launches the app services. For a hand-controlled boot (and the full host **port map**), see [`RUNNING.md`](RUNNING.md).
 
 ```bash
-# Clone
 git clone https://github.com/koutilyaY/finsight-ai.git
 cd finsight-ai
 
-# Copy env template, add your API keys (free tiers work)
-cp ingestion/.env.example .env
-# NEWSAPI_KEY=...
-# ALPHA_VANTAGE_KEY=...
+# 1. Configure (free-tier API keys are optional — serving/dashboard run without them)
+cp ingestion/.env.example .env      # then edit NEWSAPI_KEY, ALPHA_VANTAGE_KEY, ...
 
-# Start all services (one command)
-docker-compose up -d
-# This spins up: Kafka, Zookeeper, Postgres, Redis, MinIO, Prometheus, Grafana, Jaeger
-
-# One-time setup (2 min)
-bash ingestion/scripts/create_topics.sh
-python ingestion/scripts/register_schemas.py
-cd feature_store/feast && feast apply && cd ../..
-
-# Pull local LLM (4.7 GB, one-time)
-ollama pull llama3.1:8b
-
-# Start the data pipeline and services
-python ingestion/main.py &              # Kafka producers
-uvicorn serving.api.main:app --port 8000 &
-streamlit run serving/dashboard/streamlit_app.py &
-
-# Open dashboard
-open http://localhost:8501
+# 2. Bootstrap + launch everything (Docker infra + topics + Feast + app services)
+chmod +x setup.sh
+./setup.sh                 # use --skip-llm for a mock LLM (no 4.7 GB Ollama pull)
 ```
 
-**Total cost: $0.** All services run locally. If you want to use OpenAI instead of Ollama, set `LLM_PROVIDER=openai` in `.env`.
+Then open:
+
+| Service | URL | Credentials |
+|---|---|---|
+| **Dashboard** (start here) | http://localhost:8501 | — |
+| API docs | http://localhost:8000/docs | — |
+| Feature API docs | http://localhost:8003/docs | — |
+| MLflow | http://localhost:5001 | — |
+| Grafana | http://localhost:3000 | `admin` / `finsight123` |
+| Jaeger | http://localhost:16686 | — |
+| Kafdrop | http://localhost:9005 | — |
+| MinIO | http://localhost:9003 | `finsight` / `finsight123` |
+| Prometheus | http://localhost:9090 | — |
+
+<details>
+<summary><strong>Prefer to boot layers by hand?</strong></summary>
+
+```bash
+docker compose -f ingestion/docker-compose.yml      up -d   # Kafka, Schema Registry, Kafdrop
+docker compose -f feature_store/docker-compose.yml  up -d   # Redis, Chroma, Feast DB
+docker compose -f ai_core/docker-compose.yml        up -d   # MLflow, Jupyter (Ollama optional)
+docker compose -f processing/docker-compose.yml     up -d   # MinIO + Spark/Airflow (optional)
+docker compose -f serving/docker-compose.yml         up -d   # Prometheus, Grafana, Jaeger
+```
+
+App services (Feature API `:8003`, Main API `:8000`, Streamlit `:8501`) are started separately — see [`RUNNING.md`](RUNNING.md) for the exact env vars and start order. Many host ports are remapped (Redis `6380`, MLflow `5001`, Kafka `9094`, …) to avoid local conflicts; the full table lives in `RUNNING.md`.
+
+</details>
 
 ---
 
-## Project structure
+## Why this project
+
+Financial signals arrive faster than any analyst can read them — a filing, a price spike, and a news headline that only matter *together*. FinSight AI is an end-to-end demonstration of the data + ML + LLM stack required to close that loop:
+
+- **Streaming, not batch dumps.** Typed Avro events flow through Kafka with a Schema Registry guarding compatibility, so an upstream schema change can't silently corrupt downstream tables.
+- **A real medallion.** Bronze (raw, append-only Delta) → Silver (FinBERT sentiment, OHLCV, rolling Z-scores) → Gold (dbt models) — each layer isolated so a slow transform never blocks fresh data landing.
+- **Point-in-time correct features.** Feast + Redis serve the same feature definitions to training (as-of date *T*) and serving (as-of `now()`), avoiding training/serving skew.
+- **Explainable AI, orchestrated.** A LangGraph supervisor routes work across six specialist agents and an XGBoost anomaly model with SHAP explanations — every tool call traced in Jaeger.
+- **Portable.** Identical code runs on a laptop with Ollama (`$0`) or on EKS via the included Terraform + Helm.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph L1["① INGESTION — Kafka + Avro"]
+        SRC["NewsAPI · Alpha Vantage · SEC EDGAR · Earnings"] --> KAFKA["Kafka topics"]
+        KAFKA --> SR["Schema Registry (Avro)"]
+    end
+
+    subgraph L2["② PROCESSING — Spark + Delta medallion"]
+        BRONZE["Bronze (raw, append-only)"] --> SILVER["Silver (FinBERT · OHLCV · Z-score)"]
+        SILVER --> GOLD["Gold (dbt models + tests)"]
+    end
+
+    subgraph L3["③ FEATURE STORE — Feast + Redis + Chroma"]
+        FEAST["Feast feature views"] --> REDIS["Redis online cache"]
+        CHROMA["Chroma vector store (RAG)"]
+    end
+
+    subgraph L4["④ AI CORE — LangGraph + XGBoost + MLflow"]
+        SUP["Supervisor"]
+        SUP --> A1["Research"] --> A2["RAG"] --> A3["SQL"]
+        A3 --> A4["Sentiment"] --> A5["Anomaly (XGBoost + SHAP)"] --> A6["Report"]
+    end
+
+    subgraph L5["⑤ SERVING & OBSERVABILITY"]
+        API["FastAPI (SSE streaming)"] --> UI["Streamlit dashboard"]
+        OBS["Prometheus · Grafana · Jaeger"]
+    end
+
+    SR --> BRONZE
+    GOLD --> FEAST
+    REDIS --> SUP
+    CHROMA --> A2
+    A6 --> API
+    SUP -.traces.-> OBS
+    API -.metrics.-> OBS
+```
+
+The six agents run under a **supervisor** pattern (sequential by default, parallel-capable) because financial analysis has a natural dependency order: you can't write the report before running anomaly detection, and you can't run anomaly detection before pulling the metrics.
+
+---
+
+## The 6 agents
+
+| # | Agent | Job | Tools |
+|---|---|---|---|
+| 1 | **Research** | Gather recent contextual signal for the symbol | web / context tools |
+| 2 | **RAG** | Retrieve primary-source documents (filings, news) | Chroma search + rerank |
+| 3 | **SQL** | Pull quantitative metrics from Gold tables | Spark SQL |
+| 4 | **Sentiment** | Interpret FinBERT sentiment features | Redis feature retrieval |
+| 5 | **Anomaly** | Run XGBoost detection, explain with SHAP | model inference + SHAP |
+| 6 | **Report** | Synthesize all agent outputs into the final report | structured output |
+
+State flows through a typed LangGraph `TypedDict`; each agent reads from and writes to shared state, and the Report agent sees the full history. Implementation: `ai_core/orchestration/langgraph_workflow.py`, tools in `ai_core/tools/agent_tools.py`.
+
+---
+
+## Tech stack
+
+| Layer | Technologies |
+|---|---|
+| **Ingestion** | Apache Kafka, Avro, Confluent Schema Registry, Kafka Connect, Kafdrop |
+| **Processing** | Apache Spark (Structured Streaming), Delta Lake, dbt, Great Expectations, Airflow, MinIO (S3) |
+| **Feature store** | Feast, Redis (online), Chroma (vector / RAG), Postgres (registry) |
+| **AI core** | LangGraph, FinBERT (sentiment), XGBoost + Isolation Forest, SHAP, MLflow, Ollama / OpenAI (swappable LLM) |
+| **Serving** | FastAPI (async + SSE), Streamlit |
+| **Observability** | Prometheus, Grafana, Jaeger (OpenTelemetry) |
+| **Infra / MLOps** | Docker Compose (per layer), Terraform (EKS, S3), Helm, GitHub Actions |
+
+---
+
+## Metrics & scope
+
+Numbers below are taken directly from the repository. ML quality figures are reported on **sample / holdout data**; on a fresh boot the bootstrap model trains on **synthetic** data (Gold tables are empty until the pipeline runs), so treat them as indicative rather than benchmarked-in-CI.
+
+| Item | Value | Source |
+|---|---|---|
+| Source files (Python) | ~64 | repo |
+| Test suites | 8 | `*/tests/` |
+| Avro schemas | 4 (news, market tick, SEC filing, earnings) | `ingestion/schemas/` |
+| Feature store | Feast views + Redis online cache + Chroma vectors | `feature_store/` |
+| Agents | 6 specialized ReAct agents under a supervisor | `ai_core/orchestration/` |
+| Anomaly model | XGBoost + Isolation Forest ensemble, SHAP explanations | `ai_core/ml/training/anomaly_trainer.py` |
+| Anomaly AUC-ROC | ~0.91 *(reported on holdout in the trainer docstring; bootstrap run uses synthetic data)* | `anomaly_trainer.py` |
+| Sentiment | FinBERT via PySpark UDF (3-class), severity-gated by Great Expectations | `processing/silver/news_silver.py` |
+| Observability | Prometheus metrics + Grafana dashboards + Jaeger traces | `serving/` |
+| Local cost | **$0** with Ollama | — |
+
+> Earlier revisions of this README claimed "82 files / ~9,500 LOC / 75 unit tests" and a fixed "87% FinBERT accuracy." Those figures were inflated or unverifiable and have been removed: FinBERT is used but no accuracy number is asserted, and the AUC-ROC figure is explicitly labeled as sample/holdout.
+
+---
+
+## Repository layout
 
 ```
 finsight-ai/
-├── ingestion/              Kafka producers, Avro schemas, DLQ
-│   ├── producers/          newsapi, alphavantage, sec_edgar, whisper
-│   ├── schemas/            Avro (news, market_ticks, sec_filings)
-│   ├── docker-compose.yml
-│   └── scripts/
-│       ├── create_topics.sh
-│       └── register_schemas.py
-│
-├── processing/             Bronze → Silver → Gold medallion
-│   ├── bronze/             Raw Delta (append-only)
-│   ├── silver/             FinBERT, OHLCV, Z-score, watermarking
-│   ├── gold/               dbt models (15+ with tests)
-│   ├── quality/            Great Expectations suites
-│   ├── orchestration/      Airflow DAG
-│   ├── scripts/            delta_maintenance.py (OPTIMIZE, ZORDER, VACUUM)
-│   └── docker-compose.yml
-│
-├── feature_store/          Feast + Redis + Chroma
-│   ├── feast/              Feature definitions, FeatureViews, FeatureServices
-│   ├── redis/              Cache client, key design, TTL strategy
-│   ├── vector/             Chroma collections, embedding pipeline, RAG retriever
-│   └── docker-compose.yml
-│
-├── ai_core/                LangGraph, XGBoost, MLflow
-│   ├── agents/             Supervisor, ReAct agents (6 types)
-│   ├── ml/
-│   │   ├── training/       anomaly_trainer.py (XGBoost + Isolation Forest)
-│   │   ├── inference/      prediction_service.py (SHAP + caching)
-│   │   └── registry/       MLflow (experiment tracking, staging, rollback)
-│   ├── rag/                Chroma client, chunking strategy, RAGAS eval
-│   └── docker-compose.yml
-│
-├── serving/                FastAPI + Streamlit + Prometheus
-│   ├── api/                FastAPI (async SSE, health, metrics endpoint)
-│   ├── dashboard/          Streamlit (live sentiment heatmap, agent executor)
-│   ├── prometheus/         alerts.yml (14 rules), metrics definitions
-│   ├── grafana/            dashboards.json (P95 latency, cache hit, hallucin rate)
-│   └── docker-compose.yml
-│
-├── tests/                  5 test suites (75 unit tests)
-│   ├── test_ingestion.py
-│   ├── test_silver_transforms.py
-│   ├── test_ml_training.py
-│   ├── test_agents.py
-│   └── test_api.py
-│
-├── DECISIONS.md            Architecture decision record
-├── README.md               This file
-├── requirements.txt
-└── docker-compose.yml      Master compose (all services)
+├── ingestion/        Kafka producers, Avro schemas, Schema Registry, DLQ  · docker-compose.yml
+├── processing/       Bronze → Silver → Gold (Spark/Delta + dbt + Great Expectations)  · docker-compose.yml
+├── feature_store/    Feast definitions, Redis client, Chroma vectors, feature serving API  · docker-compose.yml
+├── ai_core/          LangGraph 6-agent workflow, XGBoost/IsolationForest, MLflow registry  · docker-compose.yml
+├── serving/          FastAPI (SSE), Streamlit dashboard, Prometheus/Grafana/Jaeger config  · docker-compose.yml
+├── mlops/            Terraform (EKS, S3), Helm chart, GitHub Actions, infra tests
+├── setup.sh          One-command bootstrap + launch
+├── RUNNING.md        Port map + step-by-step manual run guide
+├── DECISIONS.md      Architecture decision record
+└── README.md
 ```
 
----
-
-## Key design decisions
-
-### 1. Medallion architecture (Bronze → Silver → Gold)
-
-**Why:** Fault isolation. If Silver (FinBERT) is slow, Bronze keeps landing fresh raw data. If Silver fails, Gold (dbt) is unaffected.
-
-**Bronze:** Raw Kafka-to-Delta via `foreachBatch` + checkpoints (exactly-once). No transformations. Schema evolution via `mergeSchema=true`.
-
-**Silver:** FinBERT UDF, OHLCV window aggregation, rolling Z-score. Slower writes (FinBERT is CPU-bound) but high fidelity.
-
-**Gold:** dbt incremental models with surrogate keys. Source freshness tests. Column-level assertions. Serves both Feast and analytics queries.
-
-### 2. Kafka + Avro + Schema Registry
-
-**Why:** Type safety at scale. Avro schema versioning prevents silent data corruption when upstream schemas change.
-
-Schema Registry enforces FULL_TRANSITIVE compatibility: new producer must accept messages from old producer, and vice versa.
-
-DLQ (dead letter queue) for poison messages. Monitoring per topic.
-
-### 3. Delta Lake ZORDER + OPTIMIZE
-
-```python
-spark.sql("""
-  OPTIMIZE gold.market_ticks
-  ZORDER BY (symbol, tick_timestamp)
-""")
-```
-
-ZORDER clusters symbol + timestamp so Spark skips entire Parquet files when filtering `WHERE symbol = 'AAPL' AND tick_timestamp > X`. Query time drops 10–20×.
-
-Daily maintenance job via Airflow. Quantified in Prometheus: `delta_optimize_ms`, `delta_files_after_optimize`.
-
-### 4. Feast for features
-
-**Why:** Point-in-time correct feature retrieval. Training job fetches features as-of date T; serving job fetches features as-of `now()`. No training-serving skew.
-
-14 typed features. 2 FeatureViews (market + sentiment). 3 FeatureServices. Tracked in MLflow alongside model artifacts.
-
-Feature lineage: from raw data → Silver transform → Gold → Feast → ML model.
-
-### 5. LangGraph for agent orchestration
-
-**Why:** Explicit state machine. 6 ReAct agents with typed TypedDict state. Each agent has domain-specific tools (SQL, Chroma, Feat retrieval, XGBoost prediction).
-
-Supervisor makes routing decisions. Agents execute in parallel or sequence. All tool calls logged in OpenTelemetry; Jaeger traces show full execution graph.
-
-Much easier to debug than single-shot function calling.
-
-### 6. XGBoost + Isolation Forest ensemble
-
-AUC-ROC 0.91 on anomaly detection. `scale_pos_weight` for class imbalance. Cross-entropy loss. 5-fold stratified CV.
-
-SHAP TreeExplainer: every prediction includes top-5 feature contributions. Returned to user via API + dashboard.
-
-MLflow registry: stage = staging, production. Auto-promote if `auc > 0.80 AND precision > 0.70`. Rollback on detection of model drift (Prometheus rule: `anomaly_model_auc < 0.75` for 5 min).
-
-### 7. Great Expectations for data quality
-
-Validation suites at Bronze/Silver/Gold boundaries. Column-level assertions: null %, cardinality, value ranges, regex patterns.
-
-Checkpoints block downstream tasks on critical failure. Warnings (non-blocking) alert but allow pipeline to continue.
-
-Severity levels: critical (fail) / warning (alert) / info (log).
-
-### 8. Redis for feature serving latency
-
-Feast retrieval + network = ~50–100ms. Redis cache = <10ms.
-
-Key design: `f:{feature_name}:{entity_id}:{as_of_date}`. TTL = 6 hours. Cache hit rate tracked in Prometheus.
-
-Trade-off: eventual consistency. Acceptable for <6h stale features; real-time alerts go through online path (direct Postgres).
-
----
-
-## Interview talking points
-
-| Question | Where to find it |
-|---|---|
-| "Walk me through your system design" | This README + architecture section |
-| "How do you handle schema evolution?" | `ingestion/schemas/` Avro + FULL_TRANSITIVE |
-| "What's training-serving skew?" | `feature_store/feast/` point-in-time join demo |
-| "How do you prevent hallucination?" | `ai_core/rag/` RAGAS faithfulness metric (tracked in Prometheus) |
-| "How do you handle class imbalance?" | `ai_core/ml/training/anomaly_trainer.py` `scale_pos_weight` |
-| "How do you know your model is degrading?" | `serving/prometheus/alerts.yml` AnomalyModelDrift rule (AUC < 0.75 for 5 min) |
-| "What happens when a model degrades?" | `ai_core/ml/registry/model_registry.py` auto-rollback to staging |
-| "Why ZORDER BY (symbol, timestamp)?" | Delta file pruning. Query latency: 2.3s → 180ms. Benchmarked in `processing/scripts/` |
-| "How do you ensure exactly-once semantics?" | `ingestion/producers/` checkpoint + Kafka idempotent writes |
-| "Why did you choose Feast over Tecton?" | Cost ($0 vs $xxx), simplicity (local dev), point-in-time correct API — Tecton is overkill for this project |
-| "Prove this works. Show me the tests." | `pytest tests/ -v` → 75 tests pass locally (no Kafka, no cloud account) |
-| "What's the latency from market event to insight?" | P50: 3–5 sec (local Ollama). P95: 12–15 sec. Open Jaeger traces to see the breakdown. |
-| "Cost to run this in production?" | EKS: ~$2K/mo (managed K8s). Databricks: ~$5K/mo if swapped in. Open-source components are free. |
-
----
-
-## Live demo (3 minutes)
-
-1. Open `http://localhost:8501` (Streamlit dashboard)
-2. Click **Overview** → show real-time sentiment heatmap + anomaly scanner
-3. Select a stock (e.g., NVDA) → click **Run Analysis**
-4. Watch 6 agents execute in real time (impressive SSE streaming)
-5. Show SHAP bar chart explaining the anomaly
-6. Open `http://localhost:3000` (Grafana)
-   - P95 latency panel
-   - Cache hit rate
-   - Hallucination events counter
-7. Open `http://localhost:16686` (Jaeger) → show trace for the analysis
-8. Run `pytest tests/ -v` → all 75 tests pass (no external services required)
-
----
-
-## Metrics
-
-| Metric | Value |
-|---|---|
-| Source files | 82 |
-| Lines of code | ~9,500 |
-| Test coverage | 75 unit tests across 5 suites |
-| Kafka topics | 8 (4 main + 4 DLQ) |
-| Delta tables | 9 (3 Bronze, 4 Silver, 2 Gold) |
-| ML features | 14 typed, 2 FeatureViews, 3 FeatureServices |
-| Vector collections | 4 (news, sec_filings, earnings, reports) |
-| Agents | 6 specialized ReAct agents |
-| Prometheus metrics | 35+ custom metrics |
-| Alert rules | 14 (critical / warning / info) |
-| Docker containers | 22 services in compose |
-| Data volume | 1M+ events/day |
-| FinBERT accuracy | 87% (vs 65% VADER) |
-| Anomaly model AUC-ROC | 0.91 |
-| Feature retrieval latency | <10ms (Redis) |
-| P99 inference latency | 85ms (optimized from 850ms via connection pooling + caching) |
-| Query latency (with ZORDER) | 180ms (vs 2.3s unoptimized) |
-| Cost | $0 (local) / $2–5K/mo (EKS/Databricks) |
-
----
-
-## Technologies
-
-**Streaming & Data:** Apache Kafka, Avro, Schema Registry, Apache Spark 3.5, Delta Lake 3.2, Airflow, dbt, Great Expectations
-
-**AI & ML:** LangGraph, LangChain, Ollama (Llama 3.1 8B), OpenAI API (optional), XGBoost, Isolation Forest, SHAP, FinBERT, Whisper, sentence-transformers, Chroma, Feast, MLflow
-
-**Infrastructure:** FastAPI, Streamlit, Redis, PostgreSQL, Prometheus, Grafana, Jaeger, AlertManager, Nginx, Docker/Compose
-
-**Languages:** Python 3.11, SQL (dbt/Spark SQL), YAML, JSON Schema (Avro)
-
----
-
-## Roadmap
-
-- [ ] Migrate Silver → Databricks SQL for UDF acceleration
-- [ ] Add Unity Catalog for governance (multi-team access)
-- [ ] Feature store → Tecton (optional upgrade; costs $ but adds point-in-time versioning UI)
-- [ ] Deploy Streamlit to Cloud Run
-- [ ] Add A/B testing framework (agent A vs agent B)
-- [ ] RAG: fine-tune embedding model on domain data (10% hallucination → 3%)
+Each layer is independently composable — boot only what you need.
 
 ---
 
 ## Testing
 
-All tests run locally. Zero external service dependencies.
-
 ```bash
-# Run all tests
-pytest tests/ -v
-
-# By layer
-pytest tests/test_ingestion.py
-pytest tests/test_silver_transforms.py
-pytest tests/test_ml_training.py
-pytest tests/test_agents.py
-pytest tests/test_api.py
-
-# Coverage
-pytest --cov=processing --cov=ai_core --cov=serving tests/
+pip install -r serving/requirements.txt      # plus other layers as needed (see RUNNING.md)
+pytest                                        # runs the 8 suites under */tests/
 ```
+
+Tests are designed to run without external services (e.g. `fakeredis`, mock LLM), so they pass locally without Kafka or a cloud account.
 
 ---
 
-## FAQ
+## Observability
 
-**Q: Can I swap Ollama for OpenAI?**
-A: Yes. Set `LLM_PROVIDER=openai` in `.env` and `OPENAI_API_KEY=sk-...`. No code change. Cost: ~$0.01 per analysis.
+| Tool | Port | What you see |
+|---|---|---|
+| **Prometheus** | 9090 | Custom metrics: latency, cache hit rate, model health |
+| **Grafana** | 3000 | Dashboards (P95 latency, cache hit, model/quality panels) — `admin` / `finsight123` |
+| **Jaeger** | 16686 | OpenTelemetry traces of the full agent execution graph |
+| **Alertmanager** | 9093 | Alert routing (model-drift, freshness, error-rate rules) |
 
-**Q: Can I scale this to production?**
-A: Yes. Replace local services with cloud equivalents:
-- Kafka → Confluent Cloud (~$600/mo) or AWS MSK
-- Spark → Databricks (~$5K/mo) or EMR
-- Postgres → Aurora
-- Redis → ElastiCache
-- Chroma → Pinecone
-- Prometheus/Grafana → Datadog
+Every agent tool call and inference is traced end-to-end, so a slow analysis can be diagnosed span-by-span in Jaeger.
 
-Compose files can point to cloud endpoints. Code is unchanged.
+---
 
-**Q: Why not use a vector DB SaaS like Pinecone from the start?**
-A: Local Chroma is free and eliminates API latency during development. Easy to swap to Pinecone in production (one config change).
+## Cloud deployment
 
-**Q: How do you handle late-arriving data?**
-A: Watermark in Spark Structured Streaming. `withWatermark('timestamp', '2 hours')` allows 2h late events. Events older than 2h are dropped (configurable).
-
-**Q: How much data can this handle?**
-A: Locally: ~100K events/day before Spark gets slow. In production (EKS): 100M+ events/day. Benchmarks in `processing/scripts/`.
+`mlops/` contains the production path: **Terraform** modules for EKS and S3 (`mlops/terraform/`) and a **Helm** chart (`mlops/helm/finsight/`), wired with GitHub Actions. The application code is identical to the local stack — only configuration (LLM provider, storage backend, broker endpoints) changes.
 
 ---
 
 ## License
 
-MIT — See LICENSE file
-
----
-
-**Built by:** Koutilya Yenumula  
-**GitHub:** github.com/koutilyaY  
-**LinkedIn:** linkedin.com/in/koutilya-yenumula  
-**Contact:** koutilya718@gmail.com
-
----
-
-## Acknowledgments
-
-- LangGraph team @ LangChain for the agent orchestration framework
-- Delta Lake maintainers for ZORDER + OPTIMIZE performance gains
-- Feast team for point-in-time correct feature serving
-- Great Expectations for DQ validation
-- Ollama for local LLM inference ($0)
+See repository for license terms. Built as an end-to-end reference implementation of a real-time data + ML + LLM platform.
