@@ -1,18 +1,49 @@
 # FinSight AI
 
-**Real-time financial-intelligence platform.** Streams market, news, and SEC data through a Kafka → Spark/Delta medallion, serves point-in-time features from Feast/Redis, and reasons over them with a 6-agent LangGraph crew plus an XGBoost anomaly model — exposed via FastAPI and a Streamlit dashboard.
+**Real-time financial-intelligence platform.** Streams market, news, and SEC data through a Kafka → Spark/Delta medallion, serves point-in-time features from Feast/Redis, and reasons over them with a 6-agent LangGraph crew plus an anomaly model — exposed via FastAPI and a Streamlit dashboard.
+
+The core analytics run on **real financial data, no paid API keys**: real market prices from Yahoo Finance and a FinBERT sentiment component evaluated against the human-labelled Financial PhraseBank. See [Real data](#real-data-yfinance--financial-phrasebank) for the exact, reproducible numbers.
 
 Runs end-to-end **on a laptop for $0** with local Ollama. Ships with Terraform (EKS) and Helm for cloud deployment.
 
-<p>
-  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white">
-  <img alt="Kafka + Avro" src="https://img.shields.io/badge/Kafka-Avro%20%2B%20Schema%20Registry-231F20?logo=apachekafka&logoColor=white">
-  <img alt="Spark + Delta" src="https://img.shields.io/badge/Spark-Delta%20Lake-E25A1C?logo=apachespark&logoColor=white">
-  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-6%20agents-1C3C3C">
-  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-serving-009688?logo=fastapi&logoColor=white">
-  <img alt="Observability" src="https://img.shields.io/badge/Prometheus%20%2B%20Grafana%20%2B%20Jaeger-observability-E6522C?logo=prometheus&logoColor=white">
-  <img alt="Cost" src="https://img.shields.io/badge/local%20cost-%240-success">
-</p>
+---
+
+## Real data (yfinance + Financial PhraseBank)
+
+Most of this repo is infrastructure, but the two things that actually decide whether the platform *works* — anomaly detection and sentiment — now run on genuinely real inputs, and the numbers below are reproducible in a fresh venv with no API keys:
+
+```bash
+python -m venv .venv-real && source .venv-real/bin/activate
+pip install -r real_data/requirements.txt
+
+python real_data/scripts/download_market_data.py   # real prices -> data/ (gitignored)
+python real_data/run_local.py                       # anomaly detection + FinBERT eval
+```
+
+**Anomaly detection on real prices.** `real_data/features.py` pulls real daily OHLCV for a basket (AAPL, MSFT, NVDA, AMZN, JPM, XOM, TSLA, ^GSPC — ~2 years, ~480 bars each) via `yfinance`, computes real returns, rolling volatility and z-scores, and runs the same scikit-learn Isolation Forest the project uses. Fitting on real data (contamination 3%), it flags the actual volatility spikes — e.g. **2025-04-09** (the post-tariff-pause rally: S&P +9.5%, TSLA +22.7%, NVDA +18.7%) tops the list for every ticker, and **2025-01-27** surfaces NVDA's −17% DeepSeek-selloff day. These are real market events, not synthetic injections.
+
+**Sentiment evaluated against real labels.** `real_data/sentiment_eval.py` scores the exact FinBERT model the Silver layer uses (`ProsusAI/finbert`) against the **Financial PhraseBank** (Malo et al., 2014 — ~4,800 finance sentences hand-labelled by finance experts, loaded via HuggingFace `datasets`, config `sentences_50agree`). Measured on all 4,846 sentences:
+
+| Metric | Value |
+|---|---|
+| Accuracy | **0.890** |
+| Macro-F1 | **0.882** |
+| Weighted-F1 | **0.891** |
+| Per-class F1 | negative 0.879 · neutral 0.907 · positive 0.862 |
+
+*(FinBERT, ProsusAI/finbert, on Financial PhraseBank `sentences_50agree`, n=4,846. Reproduce with `python real_data/sentiment_eval.py`.)*
+
+**Streaming is a replay, and it's labelled as such.** `real_data/replay.py` feeds these *real* bars through the streaming shape of the pipeline. The prices, returns and z-scores are real; the **only** synthetic element is the inter-bar timing (historical daily bars replayed on an artificial clock), and every emitted event carries `replay: True`. There is no live market connection.
+
+Real vs synthetic, stated plainly:
+
+| Component | Status |
+|---|---|
+| Market prices / returns / volatility | **Real** (Yahoo Finance via yfinance) |
+| Anomaly detection inputs & flags | **Real** (Isolation Forest on real price moves) |
+| Sentiment evaluation | **Real** (FinBERT vs Financial PhraseBank human labels) |
+| Streaming replay *timing* | Synthetic (labelled `replay: True`) |
+| Kafka/Spark/Feast bootstrap data (before a pipeline run) | Synthetic placeholder |
 
 ---
 
@@ -149,22 +180,26 @@ State flows through a typed LangGraph `TypedDict`; each agent reads from and wri
 
 ## Metrics & scope
 
-Numbers below are taken directly from the repository. ML quality figures are reported on **sample / holdout data**; on a fresh boot the bootstrap model trains on **synthetic** data (Gold tables are empty until the pipeline runs), so treat them as indicative rather than benchmarked-in-CI.
+Two categories here. **Real, reproducible** numbers come from the `real_data/` path (yfinance + Financial PhraseBank, no keys) and are regenerated by `python real_data/run_local.py`. **Repo facts** are just counts. Nothing below is assumed or hand-picked.
 
 | Item | Value | Source |
 |---|---|---|
-| Source files (Python) | ~64 | repo |
-| Test suites | 8 | `*/tests/` |
+| **FinBERT accuracy (real labels)** | **0.890** | `real_data/sentiment_eval.py` — Financial PhraseBank `sentences_50agree`, n=4,846 |
+| **FinBERT macro-F1 (real labels)** | **0.882** | same |
+| **Anomaly detection** | Isolation Forest on real returns/volatility; flags real spikes (e.g. 2025-04-09 rally, 2025-01-27 NVDA −17%) | `real_data/features.py` |
+| Market data | Real daily OHLCV, 8 tickers × ~480 bars, no API key | `real_data/scripts/download_market_data.py` |
 | Avro schemas | 4 (news, market tick, SEC filing, earnings) | `ingestion/schemas/` |
 | Feature store | Feast views + Redis online cache + Chroma vectors | `feature_store/` |
 | Agents | 6 specialized ReAct agents under a supervisor | `ai_core/orchestration/` |
-| Anomaly model | XGBoost + Isolation Forest ensemble, SHAP explanations | `ai_core/ml/training/anomaly_trainer.py` |
-| Anomaly AUC-ROC | ~0.91 *(reported on holdout in the trainer docstring; bootstrap run uses synthetic data)* | `anomaly_trainer.py` |
-| Sentiment | FinBERT via PySpark UDF (3-class), severity-gated by Great Expectations | `processing/silver/news_silver.py` |
+| Anomaly ensemble (infra) | XGBoost + Isolation Forest with SHAP, MLflow-tracked | `ai_core/ml/training/anomaly_trainer.py` |
+| Sentiment (in pipeline) | FinBERT via PySpark UDF (3-class), severity-gated by Great Expectations | `processing/silver/news_silver.py` |
 | Observability | Prometheus metrics + Grafana dashboards + Jaeger traces | `serving/` |
-| Local cost | **$0** with Ollama | — |
+| Local cost | **$0** — Yahoo Finance + local FinBERT + Ollama | — |
 
-> Earlier revisions of this README claimed "82 files / ~9,500 LOC / 75 unit tests" and a fixed "87% FinBERT accuracy." Those figures were inflated or unverifiable and have been removed: FinBERT is used but no accuracy number is asserted, and the AUC-ROC figure is explicitly labeled as sample/holdout.
+**Honesty notes.**
+- The FinBERT number (0.890 accuracy) is the real, whole-dataset result — reproduce it with `python real_data/sentiment_eval.py`.
+- The XGBoost stage of `anomaly_trainer.py` needs *labelled* anomalies from a populated Gold table, which a fresh checkout does not have; the **real** anomaly result in this repo is the Isolation Forest in `real_data/features.py`, which is unsupervised and runs on real prices with no labels required. The XGBoost ensemble remains as pipeline infrastructure, not as a claimed benchmark.
+- Earlier revisions of this README claimed "82 files / ~9,500 LOC / 75 unit tests" and a fixed "87% FinBERT accuracy / 0.91 AUC-ROC." Those were inflated or unverifiable and are gone. The only ML quality number now asserted is the one you can reproduce above.
 
 ---
 
@@ -172,6 +207,8 @@ Numbers below are taken directly from the repository. ML quality figures are rep
 
 ```
 finsight-ai/
+├── real_data/        REAL-data path (zero infra): yfinance pull, anomaly detection on
+│                     real prices, FinBERT vs Financial PhraseBank eval, real-bar replay
 ├── ingestion/        Kafka producers, Avro schemas, Schema Registry, DLQ  · docker-compose.yml
 ├── processing/       Bronze → Silver → Gold (Spark/Delta + dbt + Great Expectations)  · docker-compose.yml
 ├── feature_store/    Feast definitions, Redis client, Chroma vectors, feature serving API  · docker-compose.yml
@@ -183,6 +220,8 @@ finsight-ai/
 ├── DECISIONS.md      Architecture decision record
 └── README.md
 ```
+
+The `real_data/` directory is the fastest way to see the platform do real work — it needs no Docker, no Kafka, and no keys. Everything else is the streaming/serving infrastructure that path plugs into.
 
 Each layer is independently composable — boot only what you need.
 

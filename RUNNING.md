@@ -4,6 +4,30 @@ Complete guide to start the full FinsightAI stack on a fresh machine or after a 
 
 ---
 
+## Fastest path: real-data analysis, no Docker
+
+If you just want to see the platform run on real data — real prices, real sentiment
+evaluation — you do **not** need Docker, Kafka, or any API key:
+
+```bash
+python -m venv .venv-real && source .venv-real/bin/activate
+pip install -r real_data/requirements.txt
+
+python real_data/scripts/download_market_data.py   # real OHLCV -> data/ (gitignored)
+python real_data/run_local.py                       # anomaly detection + FinBERT eval
+
+# extras
+python real_data/run_local.py --skip-sentiment      # anomaly only (seconds)
+python real_data/replay.py --ticker NVDA            # replay real bars (synthetic timing)
+pytest real_data/tests/                             # offline plumbing tests
+```
+
+`run_local.py` prints what the Isolation Forest flagged on real price moves and
+FinBERT's real accuracy / macro-F1 against the Financial PhraseBank. The rest of
+this guide is the full streaming stack that this path plugs into.
+
+---
+
 ## Prerequisites
 
 | Tool | Version | Notes |

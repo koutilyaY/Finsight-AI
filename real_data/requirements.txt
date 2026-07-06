@@ -1,0 +1,17 @@
+# Real-data path — zero-infra, no paid keys.
+# These are the exact version ranges verified working together in a fresh venv
+# (Python 3.11). The FinBERT/datasets pins matter: datasets 3+ dropped the
+# script-based loader that Financial PhraseBank still uses, and transformers 5+
+# requires a newer huggingface_hub than datasets 2.x accepts — so the sentiment
+# stack is pinned to a mutually compatible set.
+
+yfinance>=0.2.40           # real market data from Yahoo Finance (no API key)
+pandas>=2.0
+numpy>=1.24
+scikit-learn>=1.3          # IsolationForest for anomaly detection
+
+# Sentiment evaluation: FinBERT vs Financial PhraseBank (real human labels)
+transformers>=4.38,<4.45   # ProsusAI/finbert
+torch>=2.0                 # FinBERT backend
+datasets>=2.18,<3.0        # Financial PhraseBank still ships a loading script
+huggingface_hub>=0.23,<0.26
