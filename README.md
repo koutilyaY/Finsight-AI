@@ -6,6 +6,11 @@ The core analytics run on **real financial data, no paid API keys**: real market
 
 Runs end-to-end **on a laptop for $0** with local Ollama. Ships with Terraform (EKS) and Helm for cloud deployment.
 
+<p align="center">
+  <img src="assets/hero.png" width="620"><br>
+  <sub>FinBERT scored against real human labels (Financial PhraseBank, 4,846 sentences): 0.890 accuracy.</sub>
+</p>
+
 ---
 
 ## Real data (yfinance + Financial PhraseBank)
