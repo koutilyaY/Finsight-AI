@@ -73,7 +73,7 @@ All ports below are **host** ports. Several were remapped from the original defa
 ## Step 1 — Clone and Enter the Project
 
 ```bash
-cd /Users/koutilyayenumula/FinsightAI
+cd ~/FinsightAI
 ```
 
 ---
@@ -176,7 +176,7 @@ Open **three separate terminals** (or use `&` to background):
 ### Terminal 1 — Feature Serving API (port 8003)
 
 ```bash
-cd /Users/koutilyayenumula/FinsightAI
+cd ~/FinsightAI
 
 REDIS_URL=redis://localhost:6380 \
 MLFLOW_TRACKING_URI=http://localhost:5001 \
@@ -188,7 +188,7 @@ uvicorn feature_store.registry.feature_serving_api:app \
 ### Terminal 2 — Main Serving API (port 8000)
 
 ```bash
-cd /Users/koutilyayenumula/FinsightAI
+cd ~/FinsightAI
 
 REDIS_URL=redis://localhost:6380 \
 MLFLOW_TRACKING_URI=http://localhost:5001 \
@@ -201,7 +201,7 @@ uvicorn serving.api.main:app \
 ### Terminal 3 — Streamlit Dashboard (port 8501)
 
 ```bash
-cd /Users/koutilyayenumula/FinsightAI
+cd ~/FinsightAI
 
 REDIS_URL=redis://localhost:6380 \
 MLFLOW_TRACKING_URI=http://localhost:5001 \
@@ -334,7 +334,7 @@ docker exec finsight-kafka kafka-topics --bootstrap-server localhost:29092 --lis
 
 ### Feature API startup fails with `ModuleNotFoundError`
 
-Make sure you are running from the **project root** (`/Users/koutilyayenumula/FinsightAI`), not from a subdirectory.
+Make sure you are running from the **project root** (`~/FinsightAI`), not from a subdirectory.
 
 ### Redis connection refused
 
